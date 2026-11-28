@@ -72,7 +72,7 @@ export function JobRowCard({ job, selected, busyLabel, onToggleSelect, onEdit, o
             {company}{countries.length > 0 && ` · ${countries.join(", ")}`}
           </p>
         </div>
-        <AppControls id={id} className="size-11 shrink-0" cvDocumentId={job.cvDocumentId} coverLetterDocumentId={job.coverLetterDocumentId} onEdit={() => onEdit(job)} onArchive={() => onArchive(id)} />
+        <AppControls id={id} className="size-11 shrink-0" onEdit={() => onEdit(job)} onArchive={() => onArchive(id)} />
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">

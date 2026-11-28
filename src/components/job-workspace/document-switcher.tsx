@@ -22,8 +22,6 @@ function matchesName(_value: string, search: string, keywords?: string[]): numbe
 export type SwitcherEntry = Pick<JobDocumentLink, "key" | "label" | "detail" | "href" | "deprecated"> & { kind: JobDocumentKind | JobExtraDestinationKind }
 
 const LEGACY_EDITOR: Record<JobDocumentCreateLink["kind"], string> = {
-  cv: "CV Builder",
-  "cover-letter": "Cover Letters",
   "interview-prep": "Interview Prep",
 }
 

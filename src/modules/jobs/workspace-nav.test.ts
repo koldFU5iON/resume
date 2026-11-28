@@ -22,15 +22,11 @@ import {
 
 const none: JobDocumentAssets = {
   jobId: "job1",
-  cvDocumentId: null,
-  coverLetterDocumentId: null,
   interviewPrepSessionId: null,
   writingDesks: [],
 }
 const all: JobDocumentAssets = {
   ...none,
-  cvDocumentId: "cv1",
-  coverLetterDocumentId: "cl1",
   interviewPrepSessionId: "prep1",
   writingDesks: [{ id: "desk1", name: "CV", documentType: "cv" }],
 }
@@ -73,25 +69,29 @@ describe("jobDocumentLinks", () => {
 
   it("keeps the agreed order and the existing editor routes", () => {
     const links = jobDocumentLinks(all)
-    expect(links.map((l) => l.kind)).toEqual(["description", "writing-desk", "cv", "cover-letter", "interview-prep"])
+    expect(links.map((l) => l.kind)).toEqual(["description", "writing-desk", "interview-prep"])
     expect(links.map((l) => l.href)).toEqual([
       "/dashboard/job-applications/view/job1",
       "/dashboard/job-applications/view/job1/writing/desk1",
-      "/dashboard/cv-builder/cv1",
-      "/dashboard/cover-letters/cl1",
       "/dashboard/interview-prep/prep1",
     ])
     expect(links[1].label).toBe("CV")
     expect(links[1].detail).toBeUndefined()
   })
 
-  it("names the legacy editors beside their tabs, so they aren't mistaken for Writing Desk documents", () => {
-    expect(jobDocumentLinks(all).slice(2).map((l) => l.detail)).toEqual(["CV Builder", "Cover letter editor", "Prep session"])
+  it("has no tab for the old CV Builder or cover letter editor: the writing desk replaces them", () => {
+    const hrefs = jobDocumentLinks(all).map((l) => l.href)
+    expect(hrefs.some((h) => h.startsWith("/dashboard/cv-builder"))).toBe(false)
+    expect(hrefs.some((h) => h.startsWith("/dashboard/cover-letters"))).toBe(false)
   })
 
-  it("marks only the legacy editors' tabs as deprecating (#379)", () => {
-    expect(jobDocumentLinks(all).map((l) => l.deprecated ?? false)).toEqual([false, false, true, true, true])
-    expect(jobDocumentLinks(all).map((l) => isLegacyDocumentKind(l.kind))).toEqual([false, false, true, true, true])
+  it("names the legacy editor beside its tab, so it isn't mistaken for a Writing Desk document", () => {
+    expect(jobDocumentLinks(all).slice(2).map((l) => l.detail)).toEqual(["Prep session"])
+  })
+
+  it("marks only the legacy editor's tab as deprecating (#379)", () => {
+    expect(jobDocumentLinks(all).map((l) => l.deprecated ?? false)).toEqual([false, false, true])
+    expect(jobDocumentLinks(all).map((l) => isLegacyDocumentKind(l.kind))).toEqual([false, false, true])
   })
 })
 
@@ -115,12 +115,16 @@ describe("activeJobDocument", () => {
 
   it("matches documents and their sub-routes", () => {
     expect(activeJobDocument("/dashboard/job-applications/view/job1/writing/desk1", links)).toBe("writing-desk:desk1")
-    expect(activeJobDocument("/dashboard/cover-letters/cl1/guide", links)).toBe("cover-letter")
-    expect(activeJobDocument("/dashboard/cv-builder/cv1", links)).toBe("cv")
+    expect(activeJobDocument("/dashboard/interview-prep/prep1", links)).toBe("interview-prep")
+  })
+
+  it("marks no tab on an old CV or cover letter page, which the nav no longer lists", () => {
+    expect(activeJobDocument("/dashboard/cover-letters/cl1/guide", links)).toBeNull()
+    expect(activeJobDocument("/dashboard/cv-builder/cv1", links)).toBeNull()
   })
 
   it("does not match a different document with a shared id prefix", () => {
-    expect(activeJobDocument("/dashboard/cv-builder/cv10", links)).toBeNull()
+    expect(activeJobDocument("/dashboard/interview-prep/prep10", links)).toBeNull()
     expect(activeJobDocument("/dashboard/job-applications/view/job1/writing/desk10", links)).toBeNull()
   })
 
@@ -194,13 +198,19 @@ describe("nextCompactState", () => {
 })
 
 describe("withCurrentDocument", () => {
-  it("points the current kind's tab at the document on screen, not the newest", () => {
-    const assets = withCurrentDocument(all, { kind: "cv", id: "old-cv" })
+  it("points the interview prep tab at the session on screen, not the newest", () => {
+    const assets = withCurrentDocument(all, { kind: "interview-prep", id: "old-prep" })
     const links = jobDocumentLinks(assets)
-    const cv = links.find((l) => l.kind === "cv")
-    expect(cv?.href).toBe("/dashboard/cv-builder/old-cv")
-    expect(activeJobDocument("/dashboard/cv-builder/old-cv", links)).toBe("cv")
-    expect(assets.coverLetterDocumentId).toBe(all.coverLetterDocumentId)
+    expect(links.find((l) => l.kind === "interview-prep")?.href).toBe("/dashboard/interview-prep/old-prep")
+    expect(activeJobDocument("/dashboard/interview-prep/old-prep", links)).toBe("interview-prep")
+  })
+
+  it("adds no tab for an old CV or cover letter on screen", () => {
+    for (const kind of ["cv", "cover-letter"] as const) {
+      const assets = withCurrentDocument(all, { kind, id: "old" })
+      expect(assets).toBe(all)
+      expect(jobDocumentLinks(assets).map((l) => l.kind)).toEqual(["description", "writing-desk", "interview-prep"])
+    }
   })
   it("is a no-op without a current document", () => {
     expect(withCurrentDocument(all)).toBe(all)
