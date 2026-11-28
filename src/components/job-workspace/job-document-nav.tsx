@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { ClipboardList, FileText, Mail, MessageSquare, NotebookPen, Plus, type LucideIcon } from "lucide-react"
+import { ClipboardList, MessageSquare, NotebookPen, Plus, type LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -28,8 +28,6 @@ import { NewDocumentDialog } from "./new-document-dialog"
 const DOCUMENT_ICON: Record<JobDocumentKind, LucideIcon> = {
   description: ClipboardList,
   "writing-desk": NotebookPen,
-  cv: FileText,
-  "cover-letter": Mail,
   "interview-prep": MessageSquare,
 }
 

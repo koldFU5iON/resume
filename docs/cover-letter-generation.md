@@ -1,6 +1,6 @@
 # Cover letter generation (writing desk)
 
-Status: **shipped (issue #471: backend in PR 1, picker and page in PR 2)**. The old guided cover letter editor (`src/modules/writing-guide/`) stays until it goes read-only under #469.
+Status: **shipped (issue #471: backend in PR 1, picker and page in PR 2)**. The old guided cover letter editor (`src/modules/writing-guide/`) stays until it goes read-only under #469; its navigation entries are removed, so old letters open only by direct URL.
 
 Related: [`cv-generation.md`](./cv-generation.md) (the run machinery this reuses), [`llm-usage-tracking.md`](./llm-usage-tracking.md).
 

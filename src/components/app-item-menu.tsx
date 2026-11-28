@@ -2,10 +2,8 @@ import Link from "next/link"
 import { cn } from "@/lib/utils"
 import {
   Archive,
-  FileText,
   Inspect,
   LucideIcon,
-  Mail,
   MoreHorizontal,
   NotebookPen,
   Pencil
@@ -19,26 +17,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { DeprecatingSoonBadge } from "@/components/legacy-editors/deprecation"
-
-/** The links the job menu keeps for documents made by the legacy editors. There is no "Generate" entry: the writing desk makes new ones. */
-export function legacyDocumentLinks({ cvDocumentId, coverLetterDocumentId }: { cvDocumentId?: string | null; coverLetterDocumentId?: string | null }): Array<{ label: string; href: string }> {
-  return [
-    ...(cvDocumentId ? [{ label: "View CV", href: `/dashboard/cv-builder/${cvDocumentId}` }] : []),
-    ...(coverLetterDocumentId ? [{ label: "View Cover Letter", href: `/dashboard/cover-letters/${coverLetterDocumentId}` }] : []),
-  ]
-}
 
 type AppControlsProps = {
   id: string
   className?: string
-  cvDocumentId?: string | null
-  coverLetterDocumentId?: string | null
   onEdit?: () => void
   onArchive?: () => void
 }
 
-export function AppControls({ id, className, cvDocumentId, coverLetterDocumentId, onEdit, onArchive }: AppControlsProps) {
+export function AppControls({ id, className, onEdit, onArchive }: AppControlsProps) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -61,11 +48,7 @@ export function AppControls({ id, className, cvDocumentId, coverLetterDocumentId
 
         <DropdownMenuGroup>
           <DropdownMenuLabel className="text-xs text-muted-foreground">File Management</DropdownMenuLabel>
-          {/* CVs and cover letters are made in the writing desk; only an existing
-              legacy document keeps a link here until the legacy editors are removed. */}
-          {legacyDocumentLinks({ cvDocumentId, coverLetterDocumentId }).map(link => (
-            <AppControlsItem key={link.label} Icon={link.label === "View CV" ? FileText : Mail} label={link.label} deprecated action={link.href} />
-          ))}
+          {/* CVs and cover letters are made and opened in the writing desk. */}
           <AppControlsItem
             Icon={NotebookPen}
             label="Writing desk"
@@ -93,19 +76,16 @@ export function AppControls({ id, className, cvDocumentId, coverLetterDocumentId
 type AppControlsItemProps = {
   Icon: LucideIcon
   label: string
-  /** Opens a legacy editor that Writing Desk documents replace (#379). */
-  deprecated?: boolean
   action?: string
   onSelect?: () => void
   disabled?: boolean
 }
 
-function AppControlsItem({ Icon, label, deprecated, action, onSelect, disabled }: AppControlsItemProps) {
+function AppControlsItem({ Icon, label, action, onSelect, disabled }: AppControlsItemProps) {
   const content = (
     <>
       <Icon className="size-4" />
       <span className="flex-1 whitespace-nowrap">{label}</span>
-      {deprecated && <DeprecatingSoonBadge />}
     </>
   )
 

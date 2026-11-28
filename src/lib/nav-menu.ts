@@ -2,9 +2,7 @@ import {
   Binoculars,
   ClipboardList,
   Compass,
-  FileText,
   HomeIcon,
-  Mail,
   MessageSquare,
   NotebookPen,
   Target,
@@ -24,12 +22,12 @@ export type NavItem = {
  * The legacy structured editors, being replaced by Writing Desk documents
  * (#379). The sidebar keeps them under one collapsible "Old system" item,
  * after its group's own items, headed by a single "Deprecating soon" note.
+ * CV Builder and Cover Letters are no longer listed: the writing desk makes
+ * CVs and cover letters, and old documents stay reachable by direct URL.
  */
 export const OLD_SYSTEM_LABEL = 'Old system'
 
 export const legacyNav: NavItem[] = [
-  { destination: '/dashboard/cv-builder', label: 'CV Builder', Icon: FileText, deprecated: true },
-  { destination: '/dashboard/cover-letters', label: 'Cover Letters', Icon: Mail, deprecated: true },
   { destination: '/dashboard/interview-prep', label: 'Interview Prep', Icon: MessageSquare, deprecated: true },
 ]
 

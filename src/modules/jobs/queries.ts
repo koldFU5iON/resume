@@ -88,16 +88,6 @@ export async function getActiveJobs(): Promise<Job[]> {
     orderBy: [{ dateApplied: { sort: 'desc', nulls: 'last' } }, { lastUpdated: 'desc' }],
     omit: { jobFit: true },
     include: {
-      cvDocuments: {
-        select: { id: true },
-        take: 1,
-        orderBy: { createdAt: 'desc' },
-      },
-      coverLetters: {
-        select: { id: true },
-        take: 1,
-        orderBy: { updatedAt: 'desc' },
-      },
       interviewPrepSessions: {
         select: { id: true },
         take: 1,
@@ -113,8 +103,6 @@ export async function getActiveJobs(): Promise<Job[]> {
   ])
   return jobs.map(j => ({
     ...j,
-    cvDocumentId: j.cvDocuments[0]?.id ?? null,
-    coverLetterDocumentId: j.coverLetters[0]?.id ?? null,
     interviewPrepSessionId: j.interviewPrepSessions[0]?.id ?? null,
     earlyAssessment: early[j.id] ?? null,
     deepDive: deepDives[j.id] ?? null,
@@ -144,16 +132,6 @@ export async function getJobApplicationById(id: string): Promise<Job | null> {
     where: { id, profileId: profile.id },
     omit: { jobFit: true },
     include: {
-      cvDocuments: {
-        select: { id: true },
-        take: 1,
-        orderBy: { createdAt: 'desc' },
-      },
-      coverLetters: {
-        select: { id: true },
-        take: 1,
-        orderBy: { updatedAt: 'desc' },
-      },
       interviewPrepSessions: {
         select: { id: true },
         take: 1,
@@ -164,8 +142,6 @@ export async function getJobApplicationById(id: string): Promise<Job | null> {
   if (!job) return null
   return {
     ...job,
-    cvDocumentId: job.cvDocuments[0]?.id ?? null,
-    coverLetterDocumentId: job.coverLetters[0]?.id ?? null,
     interviewPrepSessionId: job.interviewPrepSessions[0]?.id ?? null,
     earlyAssessment,
     deepDive,
@@ -178,8 +154,6 @@ export type JobAssets = {
   title: string
   /** The job ad's URL, when known. */
   url: string | null
-  cvDocumentId: string | null
-  coverLetterDocumentId: string | null
   interviewPrepSessionId: string | null
 }
 
@@ -192,16 +166,6 @@ export async function getJobAssets(jobId: string, profileId: string): Promise<Jo
       company: true,
       title: true,
       url: true,
-      cvDocuments: {
-        select: { id: true },
-        take: 1,
-        orderBy: { createdAt: 'desc' },
-      },
-      coverLetters: {
-        select: { id: true },
-        take: 1,
-        orderBy: { updatedAt: 'desc' },
-      },
       interviewPrepSessions: {
         select: { id: true },
         take: 1,
@@ -215,8 +179,6 @@ export async function getJobAssets(jobId: string, profileId: string): Promise<Jo
     company: job.company,
     title: job.title,
     url: job.url,
-    cvDocumentId: job.cvDocuments[0]?.id ?? null,
-    coverLetterDocumentId: job.coverLetters[0]?.id ?? null,
     interviewPrepSessionId: job.interviewPrepSessions[0]?.id ?? null,
   }
 }
@@ -253,8 +215,6 @@ async function getJobWorkspaceUncached(profileId: string, jobId: string): Promis
       url: true,
       status: true,
       archivedAt: true,
-      cvDocuments: { select: { id: true }, take: 1, orderBy: { createdAt: 'desc' } },
-      coverLetters: { select: { id: true }, take: 1, orderBy: { updatedAt: 'desc' } },
       interviewPrepSessions: { select: { id: true }, take: 1, orderBy: { createdAt: 'desc' } },
       writingDesks: {
         select: { id: true, name: true, documentType: true },
@@ -286,8 +246,6 @@ async function getJobWorkspaceUncached(profileId: string, jobId: string): Promis
     hasCvGeneration: job.cvGenerations.length > 0,
     assets: {
       jobId: job.id,
-      cvDocumentId: job.cvDocuments[0]?.id ?? null,
-      coverLetterDocumentId: job.coverLetters[0]?.id ?? null,
       interviewPrepSessionId: job.interviewPrepSessions[0]?.id ?? null,
       writingDesks: job.writingDesks.map((desk) => ({
         id: desk.id,
@@ -393,16 +351,6 @@ export async function getArchivedJobs(): Promise<Job[]> {
     where: { profileId: profile.id, archivedAt: { not: null } },
     orderBy: [{ archivedAt: 'desc' }],
     include: {
-      cvDocuments: {
-        select: { id: true },
-        take: 1,
-        orderBy: { createdAt: 'desc' },
-      },
-      coverLetters: {
-        select: { id: true },
-        take: 1,
-        orderBy: { updatedAt: 'desc' },
-      },
       interviewPrepSessions: {
         select: { id: true },
         take: 1,
@@ -412,8 +360,6 @@ export async function getArchivedJobs(): Promise<Job[]> {
   })
   return jobs.map(j => ({
     ...j,
-    cvDocumentId: j.cvDocuments[0]?.id ?? null,
-    coverLetterDocumentId: j.coverLetters[0]?.id ?? null,
     interviewPrepSessionId: j.interviewPrepSessions[0]?.id ?? null,
   })) as Job[]
 }

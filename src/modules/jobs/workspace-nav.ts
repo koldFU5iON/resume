@@ -4,9 +4,11 @@
  * React, no server imports, so the client nav and unit tests share it.
  *
  * Order (design #365): Job Description first, then the job's documents —
- * its named Writing Desk documents (oldest first, #370), then the legacy CV,
- * Cover Letter and Interview Prep editors. Deep Dive is opened from the
- * header, not a document tab.
+ * its named Writing Desk documents (oldest first, #370), then the legacy
+ * Interview Prep editor. The old CV Builder and cover letter editor are not
+ * listed: the writing desk makes CVs and cover letters, and old documents
+ * stay reachable by direct URL. Deep Dive is opened from the header, not a
+ * document tab.
  */
 
 import {
@@ -15,7 +17,7 @@ import {
   type WritingDeskDocumentType,
 } from "@/modules/writing-desk/schema"
 
-export type JobDocumentKind = "description" | "writing-desk" | "cv" | "cover-letter" | "interview-prep"
+export type JobDocumentKind = "description" | "writing-desk" | "interview-prep"
 
 export type JobDocumentLink = {
   /** Unique within the job's links: the kind, or `writing-desk:<documentId>` for a named document. */
@@ -30,9 +32,9 @@ export type JobDocumentLink = {
 }
 
 /**
- * A legacy structured editor's creation flow (CV Builder, cover letter,
- * interview prep) for an asset the job doesn't have yet. These are not
- * Writing Desk documents; the "+" dialog creates those.
+ * A legacy structured editor's creation flow (interview prep) for an asset
+ * the job doesn't have yet. These are not Writing Desk documents; the "+"
+ * dialog creates those.
  */
 export type JobDocumentCreateLink = {
   kind: Exclude<JobDocumentKind, "description" | "writing-desk">
@@ -42,13 +44,11 @@ export type JobDocumentCreateLink = {
 
 /** The legacy editors' kinds: being replaced by Writing Desk documents (#379). */
 export function isLegacyDocumentKind(kind: JobDocumentKind): kind is JobDocumentCreateLink["kind"] {
-  return kind === "cv" || kind === "cover-letter" || kind === "interview-prep"
+  return kind === "interview-prep"
 }
 
 export type JobDocumentAssets = {
   jobId: string
-  cvDocumentId: string | null
-  coverLetterDocumentId: string | null
   interviewPrepSessionId: string | null
   /** The job's Writing Desk documents, primary (oldest) first. */
   writingDesks: JobWritingDeskTab[]
@@ -56,17 +56,15 @@ export type JobDocumentAssets = {
 
 export type JobWritingDeskTab = { id: string; name: string; documentType: WritingDeskDocumentType | null }
 
-/** A legacy document the current page shows; its tab points at it rather than the job's newest one. */
+/**
+ * A legacy document the current page shows. An interview prep tab points at
+ * it rather than the job's newest session; an old CV or cover letter has no
+ * tab, so its page keeps the workspace with no tab marked.
+ */
 export type CurrentJobDocument = { kind: "cv" | "cover-letter" | "interview-prep"; id: string }
 
-const ASSET_FIELD = {
-  cv: "cvDocumentId",
-  "cover-letter": "coverLetterDocumentId",
-  "interview-prep": "interviewPrepSessionId",
-} as const satisfies Record<CurrentJobDocument["kind"], keyof JobDocumentAssets>
-
 export function withCurrentDocument(assets: JobDocumentAssets, current?: CurrentJobDocument): JobDocumentAssets {
-  return current ? { ...assets, [ASSET_FIELD[current.kind]]: current.id } : assets
+  return current?.kind === "interview-prep" ? { ...assets, interviewPrepSessionId: current.id } : assets
 }
 
 export function jobHubHref(jobId: string): string {
@@ -135,18 +133,13 @@ function deskTab(jobId: string, desk: JobWritingDeskTab): JobDocumentLink {
 /**
  * The job's destinations, in navigation order. Each Writing Desk document is
  * its own tab, named for the document. A job with none has no Writing Desk
- * tab: "+" creates documents (#371). Legacy assets appear only when they exist.
+ * tab: "+" creates documents (#371). An interview prep session appears only
+ * when it exists; old CV Builder and cover letter editor documents never do.
  */
 export function jobDocumentLinks(assets: JobDocumentAssets): JobDocumentLink[] {
   const hub = jobHubHref(assets.jobId)
   const links: JobDocumentLink[] = [{ key: "description", kind: "description", label: "Job Description", href: hub }]
   links.push(...assets.writingDesks.map(desk => deskTab(assets.jobId, desk)))
-  if (assets.cvDocumentId) {
-    links.push({ key: "cv", kind: "cv", label: "CV", detail: "CV Builder", href: `/dashboard/cv-builder/${assets.cvDocumentId}`, deprecated: true })
-  }
-  if (assets.coverLetterDocumentId) {
-    links.push({ key: "cover-letter", kind: "cover-letter", label: "Cover Letter", detail: "Cover letter editor", href: `/dashboard/cover-letters/${assets.coverLetterDocumentId}`, deprecated: true })
-  }
   if (assets.interviewPrepSessionId) {
     links.push({ key: "interview-prep", kind: "interview-prep", label: "Interview Prep", detail: "Prep session", href: `/dashboard/interview-prep/${assets.interviewPrepSessionId}`, deprecated: true })
   }
