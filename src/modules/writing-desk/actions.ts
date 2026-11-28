@@ -6,7 +6,7 @@ import { prisma } from "@/lib/db"
 import { requireProfile } from "@/lib/session"
 import { getExternalCvPrompt } from "./external-prompt"
 import { jobHubHref, writingDeskDocumentHref } from "@/modules/jobs/workspace-nav"
-import { copyCvToWritingDesk, createWritingDeskDocument, deleteWritingDeskDocument, loadSourceCv, renameWritingDeskDocument } from "./documents"
+import { copyCoverLetterToWritingDesk, copyCvToWritingDesk, createWritingDeskDocument, deleteWritingDeskDocument, loadSourceCv, renameWritingDeskDocument } from "./documents"
 import { getWritingDeskLiveState, listWritingDeskSourceCVs, type WritingDeskSourceOption } from "./queries"
 import {
   DeleteWritingDeskDocumentSchema,
@@ -63,6 +63,21 @@ export async function copyCvToWritingDeskAction(cvId: unknown): Promise<{ ok: tr
   const parsed = WritingDeskIdSchema.safeParse(cvId)
   if (!parsed.success) return { ok: false, message: "CV not found." }
   const result = await copyCvToWritingDesk(profile.id, parsed.data)
+  if (!result.ok) return { ok: false, message: result.message }
+  revalidatePath(JOB_WORKSPACE_LAYOUT, "layout")
+  return { ok: true, href: writingDeskDocumentHref(result.jobId, result.documentId) }
+}
+
+/**
+ * Copies one of the signed-in user's letters from the old cover letter editor
+ * into a new cover letter document on its job (#469) and returns where to
+ * open it. The old letter is unchanged.
+ */
+export async function copyCoverLetterToWritingDeskAction(letterId: unknown): Promise<{ ok: true; href: string } | { ok: false; message: string }> {
+  const { profile } = await requireProfile()
+  const parsed = WritingDeskIdSchema.safeParse(letterId)
+  if (!parsed.success) return { ok: false, message: "Cover letter not found." }
+  const result = await copyCoverLetterToWritingDesk(profile.id, parsed.data)
   if (!result.ok) return { ok: false, message: result.message }
   revalidatePath(JOB_WORKSPACE_LAYOUT, "layout")
   return { ok: true, href: writingDeskDocumentHref(result.jobId, result.documentId) }

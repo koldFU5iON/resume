@@ -147,12 +147,10 @@ function formatPageContext(ctx: PageContext): string {
     }
     case 'cover_letter':
       return (
-        `User is working on a cover letter${ctx.company ? ` for ${ctx.company}` : ''}\n` +
-        `Letter ID: ${ctx.letterId} — use this with get_cover_letter to fetch full content\n` +
-        `Use propose_cover_letter_update to propose changes. The user will see a full markdown preview and must confirm before the change is applied.` +
-        (ctx.braindump?.trim()
-          ? `\n\n<user_braindump>The user has written these raw notes about the role — use them as context when drafting or advising:\n${ctx.braindump}\n</user_braindump>`
-          : '')
+        `User is reviewing a read-only cover letter from the old cover letter editor${ctx.company ? ` (for ${ctx.company})` : ''}\n` +
+        `Letter ID: ${ctx.letterId} — use this with get_cover_letter to fetch full content (it includes the letter's jobId)\n` +
+        `This letter can't be edited. To change it, the user copies it to the writing desk ("Copy to writing desk"), ` +
+        `where you can propose edits to the copy. Advise on the content here; don't propose edits to this letter.`
       )
     case 'writing_desk':
       return (

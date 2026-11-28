@@ -45,13 +45,17 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
 }
 import { patchProfileField, createTool } from '@/modules/profile/actions'
 import { updateBlock } from '@/modules/interview-prep/actions'
-import { updateCoverLetterContent, updateCoverLetterSection } from '@/modules/cover-letters/actions'
 import { updateWritingDeskContent } from '@/modules/writing-desk/actions'
 import { ToolConfirmationCard } from './tool-confirmation-card'
 import { FeedbackSubmissionCard } from './feedback-submission-card'
 
 /** Proposal tools that were removed (#469); old conversations can still hold an unanswered one. */
-const RETIRED_WRITE_TOOLS = new Set(['propose_cv_update', 'propose_cv_section_create'])
+const RETIRED_WRITE_TOOLS = new Set([
+  'propose_cv_update',
+  'propose_cv_section_create',
+  'propose_cover_letter_update',
+  'propose_cover_letter_section_update',
+])
 
 function buildWriteAction(toolName: string, args: Record<string, unknown>): (() => Promise<string | void>) | undefined {
   if (toolName === 'propose_profile_update') {
@@ -65,19 +69,6 @@ function buildWriteAction(toolName: string, args: Record<string, unknown>): (() 
       args.noteId as string,
       args.blockId as string,
       { content: args.proposedContent as string },
-    )
-  }
-  if (toolName === 'propose_cover_letter_update') {
-    return () => updateCoverLetterContent(
-      args.letterId as string,
-      args.proposedContent as string,
-    )
-  }
-  if (toolName === 'propose_cover_letter_section_update') {
-    return () => updateCoverLetterSection(
-      args.letterId as string,
-      args.sectionId as string,
-      args.proposedContent as string,
     )
   }
   if (toolName === 'propose_writing_desk_update') {

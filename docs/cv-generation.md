@@ -432,7 +432,14 @@ A re-run on unchanged inputs skips Brief and Select (about $0.06 less and about 
 
 **Legacy navigation (done).** With cover letter generation in the writing desk (#471, `docs/cover-letter-generation.md`), every in-app link to the CV Builder and the old cover letter editor was removed: the sidebar entries "CV Builder" and "Cover Letters", the job workspace tabs, the job menu's "View CV" / "View Cover Letter", and the job row icons. The pages are kept: old documents open by direct URL, and the cover letter editor's links to its own `/guide` and `/review` pages stay. `revalidatePath` calls for those paths stay while the pages exist.
 
-**Phase 5b, cover letters (pending).** The old cover letter editor still works (its guided flow is `src/modules/writing-guide/`), now reachable only by direct URL. Next: it goes read-only the same way as old CVs, and the coach tools `list_cover_letters`, `get_cover_letter`, `propose_cover_letter_update` and `propose_cover_letter_section_update` follow.
+**Phase 5b, cover letters (done, issue #469).** Letters from the old cover letter editor are read-only, the same way as old CVs; nothing is migrated in bulk and no table is dropped.
+
+- `/dashboard/cover-letters/[id]` is a read-only view (`cover-letter-view.tsx`): the letter rendered with `WritingDeskPreview` (`documentType: "cover-letter"`), Export (PDF through `/api/cover-letters/[id]/pdf`, Markdown, copy to clipboard), and the coach (read-only context). The editor, its brain dump, the Review panel and the word count are deleted.
+- `/dashboard/cover-letters/[id]/guide` and `/review` redirect to the letter, so old links still land somewhere.
+- **Copy to writing desk** (`copyCoverLetterToWritingDesk`, `copyCoverLetterToWritingDeskAction`): a NEW document "Cover letter (from old editor)" of type cover letter on the letter's job, with the letter's Markdown as it is, `sourceType: "previous-cover-letter"` and a source label like "Cover letter - Engineer at Acme". It shares the per-job lock and cap with `createWritingDeskDocument` (`insertJobDocument`). The old letter is only read. A letter with no job, or with no content, can't be copied (Export still works).
+- Deleted: the guided flow `src/modules/writing-guide/` (`analyseRole`, `buildLetterArchitecture`, `draftFromArchitecture`, `reviewDraftPass`, `finaliseFromReview`, `buildWithMe`, `reviewLetter`, the checklist), the prompts `cover-letter-generate`, `cover-letter-review` and `cl-stage1-analyse` to `cl-stage5-final` with their `PROMPT_REGISTRY` entries, the server actions `updateCoverLetterContent`, `updateCoverLetterSection`, `linkJobToCoverLetter` and `deleteCoverLetter` (`src/modules/cover-letters/actions.ts`), and `listActiveJobsForPicker`. A saved prompt override for a removed key is ignored. Legacy feature labels stay for old usage rows.
+- Coach: `propose_cover_letter_update` and `propose_cover_letter_section_update` are removed; an unanswered one in an older conversation shows the "can no longer be applied" note (`RETIRED_WRITE_TOOLS`). `list_cover_letters` and `get_cover_letter` stay for reading, as `get_cv_document` did for CVs. The page context no longer carries a brain dump.
+- The "Deprecating soon" notice and `LEGACY_EDITORS_EXPLANATION` say CVs and cover letters are read-only.
 
 ---
 
@@ -461,7 +468,7 @@ A re-run on unchanged inputs skips Brief and Select (about $0.06 less and about 
 | 5a (master) | issue #469 | Master CV moved to a job-less Writing Desk document; generation lands as a draft; MCP and "start from master CV" read it (section 18). |
 | 5b (CVs) | issue #469 | Old CVs read-only with Copy to writing desk; CV edit actions and coach CV edit tools removed (section 18). |
 | Legacy nav | `feat/remove-legacy-doc-nav` | Sidebar, job workspace, job menu and job row links to the CV Builder and the old cover letter editor removed; pages kept for direct URLs (section 18). |
-| 5b (cover letters) | pending | Cover letter editor read-only and its coach tools removed (section 18). |
+| 5b (cover letters) | issue #469 | Old cover letters read-only with Copy to writing desk; guided flow, its prompts, cover letter edit actions and coach cover letter edit tools removed (section 18). |
 
 ---
 

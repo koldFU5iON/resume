@@ -167,7 +167,7 @@ export function createChatTools(profileId: string) {
 
     list_cover_letters: tool({
       description:
-        "List all of the user's cover letter documents with their IDs, job titles, and companies. Use when the user references a cover letter but you don't have the letterId from page context.",
+        "List the user's letters from the old cover letter editor (read-only) with their IDs, job titles, and companies. Current cover letters are Writing Desk documents. Use when the user references an old letter but you don't have the letterId from page context.",
       inputSchema: zodSchema(z.object({})),
       execute: async () => {
         const letters = await prisma.coverLetterDocument.findMany({
@@ -251,7 +251,7 @@ export function createChatTools(profileId: string) {
     }),
 
     get_cover_letter: tool({
-      description: 'Fetch the content of a cover letter document.',
+      description: "Fetch a letter from the old cover letter editor. It is read-only: advise on it, but don't propose edits; the user copies it to the writing desk to change it.",
       inputSchema: zodSchema(z.object({ letterId: z.string() })),
       execute: async ({ letterId }) => {
         await assertOwnership('coverLetterDocument', letterId, profileId)
@@ -321,18 +321,6 @@ export function createChatTools(profileId: string) {
       ),
     }),
 
-    propose_cover_letter_update: tool({
-      description:
-        'Propose a full replacement of a cover letter\'s content for the user to review and confirm. Call get_cover_letter first to read the current content.',
-      inputSchema: zodSchema(
-        z.object({
-          letterId: z.string().describe('The ID of the cover letter to update'),
-          proposedContent: z.string().describe('The full proposed markdown content for the cover letter'),
-          rationale: z.string().describe('Brief explanation of what changed and why'),
-        }),
-      ),
-    }),
-
     propose_writing_desk_update: tool({
       description:
         'Propose a full replacement of a Writing Desk Markdown document. Call get_writing_desk first and pass its current revision. The user must confirm before it is applied.',
@@ -342,21 +330,6 @@ export function createChatTools(profileId: string) {
           expectedRevision: z.number().int().positive(),
           proposedContent: z.string(),
           rationale: z.string(),
-        }),
-      ),
-    }),
-
-    propose_cover_letter_section_update: tool({
-      description:
-        "Propose a replacement for a single paragraph in a cover letter. Use this instead of propose_cover_letter_update when the user wants to change one paragraph — it is cheaper and non-destructive. Call get_cover_letter first to get section IDs. The user must confirm before the change is applied.",
-      inputSchema: zodSchema(
-        z.object({
-          letterId: z.string().describe('The ID of the cover letter'),
-          sectionId: z.string().describe('The id field of the section to replace'),
-          sectionIndex: z.number().int().describe('0-based index of the section, for display ("paragraph N of M")'),
-          currentContent: z.string().describe('The current text of the section'),
-          proposedContent: z.string().describe('The replacement paragraph text'),
-          rationale: z.string().describe('What changed and why'),
         }),
       ),
     }),

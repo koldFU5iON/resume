@@ -64,3 +64,14 @@ describe('retired CV edit tools (#469)', () => {
     expect(tools).not.toHaveProperty('propose_cv_section_create')
   })
 })
+
+describe('retired cover letter edit tools (#469)', () => {
+  it('no longer offers propose_cover_letter_update or propose_cover_letter_section_update, but still reads old letters', async () => {
+    const { createChatTools } = await import('./tools')
+    const tools = createChatTools('profile-1') as Record<string, unknown>
+    expect(tools).not.toHaveProperty('propose_cover_letter_update')
+    expect(tools).not.toHaveProperty('propose_cover_letter_section_update')
+    expect(tools).toHaveProperty('get_cover_letter')
+    expect(tools).toHaveProperty('list_cover_letters')
+  })
+})

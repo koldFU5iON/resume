@@ -5,6 +5,7 @@ vi.mock("@/lib/db", () => ({
     writingDeskDocument: { create: vi.fn(), count: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
     jobApplication: { findFirst: vi.fn() },
     cVDocument: { findFirst: vi.fn() },
+    coverLetterDocument: { findFirst: vi.fn() },
     $transaction: vi.fn(),
     $executeRaw: vi.fn(),
   },
@@ -15,6 +16,8 @@ vi.mock("./from-cv-content", () => ({ cvContentToDeskMarkdown: vi.fn() }))
 import { prisma } from "@/lib/db"
 import { cvContentToDeskMarkdown } from "./from-cv-content"
 import {
+  COPIED_COVER_LETTER_NAME,
+  copyCoverLetterToWritingDesk,
   copyCvToWritingDesk,
   createWritingDeskDocument,
   deleteWritingDeskDocument,
@@ -342,5 +345,75 @@ describe("copyCvToWritingDesk (#469)", () => {
     vi.mocked(prisma.cVDocument.findFirst).mockResolvedValue({ id: "cv-1", jobApplicationId: null } as never)
     await expect(copyCvToWritingDesk("profile-1", "cv-1")).resolves.toMatchObject({ ok: false, reason: "no_job" })
     expect(prisma.writingDeskDocument.create).not.toHaveBeenCalled()
+  })
+})
+
+describe("copyCoverLetterToWritingDesk (#469)", () => {
+  const mockLetter = vi.mocked(prisma.coverLetterDocument.findFirst)
+  const letter = {
+    id: "cl-1",
+    content: "Dear team,\n\nI would like to apply.",
+    jobApplicationId: "job-1",
+    jobTitle: "Engineer",
+    company: "Acme",
+    updatedAt: new Date("2026-06-01"),
+  }
+
+  it("copies the letter as it is into a NEW cover letter document on its job, under the job's lock", async () => {
+    mockLetter.mockResolvedValue(letter as never)
+
+    await expect(copyCoverLetterToWritingDesk(PROFILE, "cl-1"))
+      .resolves.toEqual({ ok: true, jobId: "job-1", documentId: "desk-new" })
+
+    expect(mockLetter.mock.calls[0][0]).toMatchObject({ where: { id: "cl-1", profileId: PROFILE } })
+    expect(mockJob).toHaveBeenCalledWith({ where: { id: "job-1", profileId: PROFILE }, select: { id: true } })
+    expect(lockedJobKeys()).toEqual([jobDocumentsLockKey("job-1")])
+    expect(mockCreate).toHaveBeenCalledWith({
+      data: {
+        profileId: PROFILE,
+        jobApplicationId: "job-1",
+        name: COPIED_COVER_LETTER_NAME,
+        documentType: "cover-letter",
+        content: letter.content,
+        sourceType: "previous-cover-letter",
+        sourceCvDocumentId: null,
+        sourceLabel: "Cover letter - Engineer at Acme",
+      },
+      select: { id: true },
+    })
+  })
+
+  it("names the source from the job when the letter doesn't carry its title and company", async () => {
+    mockLetter.mockResolvedValue({ ...letter, jobTitle: null, company: null, jobApplication: { title: "Planner", company: "Initech" } } as never)
+    await copyCoverLetterToWritingDesk(PROFILE, "cl-1")
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({ data: { sourceLabel: "Cover letter - Planner at Initech" } })
+  })
+
+  it("refuses a letter that isn't the profile's", async () => {
+    mockLetter.mockResolvedValue(null)
+    await expect(copyCoverLetterToWritingDesk(PROFILE, "cl-x")).resolves.toMatchObject({ ok: false, reason: "not_found" })
+    expect(mockCreate).not.toHaveBeenCalled()
+  })
+
+  it("refuses a letter with no job, or with no content", async () => {
+    mockLetter.mockResolvedValueOnce({ ...letter, jobApplicationId: null } as never)
+    await expect(copyCoverLetterToWritingDesk(PROFILE, "cl-1")).resolves.toMatchObject({ ok: false, reason: "no_job" })
+    mockLetter.mockResolvedValueOnce({ ...letter, content: "  \n " } as never)
+    await expect(copyCoverLetterToWritingDesk(PROFILE, "cl-1")).resolves.toMatchObject({ ok: false, reason: "empty" })
+    expect(mockCreate).not.toHaveBeenCalled()
+  })
+
+  it("refuses when the job is no longer the profile's", async () => {
+    mockLetter.mockResolvedValue(letter as never)
+    mockJob.mockResolvedValue(null)
+    await expect(copyCoverLetterToWritingDesk(PROFILE, "cl-1")).resolves.toMatchObject({ ok: false, reason: "not_found" })
+    expect(mockCreate).not.toHaveBeenCalled()
+  })
+
+  it("respects the per-job document cap", async () => {
+    mockLetter.mockResolvedValue(letter as never)
+    mockCount.mockResolvedValue(MAX_WRITING_DESK_DOCUMENTS_PER_JOB)
+    await expect(copyCoverLetterToWritingDesk(PROFILE, "cl-1")).resolves.toMatchObject({ ok: false, reason: "limit" })
+    expect(mockCreate).not.toHaveBeenCalled()
   })
 })

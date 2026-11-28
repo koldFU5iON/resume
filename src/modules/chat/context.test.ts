@@ -69,6 +69,18 @@ describe('buildSystemPrompt', () => {
     expect(result).toContain('Copy to writing desk')
     expect(result).not.toMatch(/propose_cv_update|propose_cv_section_create/)
   })
+
+  it('describes an old cover letter as read-only and offers no cover letter edit tools (#469)', async () => {
+    const result = await buildSystemPrompt('profile-1', {
+      type: 'cover_letter',
+      letterId: 'cl-1',
+      company: 'Stripe',
+    })
+    expect(result).toContain('read-only cover letter')
+    expect(result).toContain('Letter ID: cl-1')
+    expect(result).toContain('Copy to writing desk')
+    expect(result).not.toMatch(/propose_cover_letter_update|propose_cover_letter_section_update|braindump/)
+  })
 })
 
 describe('buildSystemPrompt — writing desk', () => {

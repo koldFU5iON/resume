@@ -1,6 +1,6 @@
 # Cover letter generation (writing desk)
 
-Status: **shipped (issue #471: backend in PR 1, picker and page in PR 2)**. The old guided cover letter editor (`src/modules/writing-guide/`) stays until it goes read-only under #469; its navigation entries are removed, so old letters open only by direct URL.
+Status: **shipped (issue #471: backend in PR 1, picker and page in PR 2)**. The old cover letter editor is read-only (#469): old letters open by direct URL with Export and Copy to writing desk, and its guided flow (`src/modules/writing-guide/`) is gone. See `docs/cv-generation.md` section 18.
 
 Related: [`cv-generation.md`](./cv-generation.md) (the run machinery this reuses), [`llm-usage-tracking.md`](./llm-usage-tracking.md).
 
@@ -120,6 +120,6 @@ Elsewhere:
   - **Buttons:** "Write my cover letter" and "Suggest different angles" (fresh angles; the waiting run is superseded).
 - **View logic** (no React, unit-tested) lives in `src/app/dashboard/job-applications/_components/cover-letter-view.ts`: the two POSTs, the picker's request body, the poll signature, the steps and the coach message.
 
-## Next (#469)
+## The old cover letter editor (#469)
 
-The old cover letter editor goes read-only (with a copy to the writing desk, as old CVs did) and its coach tools (`list_cover_letters`, `get_cover_letter`, `propose_cover_letter_update`, `propose_cover_letter_section_update`) are removed.
+Read-only, the same way as old CVs: `/dashboard/cover-letters/[id]` shows the letter with Export and **Copy to writing desk**, which makes a new cover letter document on the letter's job (`copyCoverLetterToWritingDesk`). The coach's edit proposals for old letters are removed; it can still read them. Details in `docs/cv-generation.md` section 18.

@@ -9,7 +9,8 @@ export const WritingDeskDocumentTypeSchema = z.enum([
 
 export type WritingDeskDocumentType = z.infer<typeof WritingDeskDocumentTypeSchema>
 
-export const WritingDeskSourceTypeSchema = z.enum(["blank", "previous-cv", "master-cv"])
+/** Where a document started: blank, a CV, the master CV, or an old cover letter editor letter (#469). */
+export const WritingDeskSourceTypeSchema = z.enum(["blank", "previous-cv", "master-cv", "previous-cover-letter"])
 export type WritingDeskSourceType = z.infer<typeof WritingDeskSourceTypeSchema>
 
 export const MAX_WRITING_DESK_CONTENT_LENGTH = 500_000

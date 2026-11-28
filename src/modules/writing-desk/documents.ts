@@ -23,12 +23,14 @@ import {
   DeleteWritingDeskDocumentSchema,
   MASTER_CV_NAME,
   MASTER_CV_SOURCE_ID,
+  MAX_WRITING_DESK_CONTENT_LENGTH,
   MAX_WRITING_DESK_DOCUMENTS_PER_JOB,
   RenameWritingDeskDocumentSchema,
   WRITING_DESK_DOCUMENT_ORDER,
   type CreateWritingDeskDocumentResult,
   type DeleteWritingDeskDocumentResult,
   type RenameWritingDeskDocumentResult,
+  type WritingDeskDocumentType,
   type WritingDeskSourceType,
 } from "./schema"
 
@@ -125,23 +127,39 @@ export async function createWritingDeskDocument(
   const source = sourceCvId === null ? null : await loadSourceCv(profileId, sourceCvId)
   if (sourceCvId !== null && !source) return { ok: false, reason: "source_not_found", message: "Source CV not found." }
 
-  return prisma.$transaction(async (tx): Promise<CreateWritingDeskDocumentResult> => {
-    await lockJobDocuments(tx, job.id)
-    const count = await tx.writingDeskDocument.count({ where: { profileId, jobApplicationId: job.id } })
+  return insertJobDocument(profileId, job.id, {
+    name,
+    documentType,
+    ...(source ?? { sourceType: "blank", sourceCvDocumentId: null, sourceLabel: "Blank document" }),
+  })
+}
+
+type NewJobDocument = {
+  name: string
+  documentType: WritingDeskDocumentType | null
+  content?: string
+  sourceType: WritingDeskSourceType
+  sourceCvDocumentId: string | null
+  sourceLabel: string
+}
+
+/** Adds a document to an owned job under the job's lock, within the per-job cap. */
+async function insertJobDocument(
+  profileId: string,
+  jobId: string,
+  data: NewJobDocument,
+): Promise<{ ok: true; id: string } | { ok: false; reason: "limit"; message: string }> {
+  return prisma.$transaction(async (tx) => {
+    await lockJobDocuments(tx, jobId)
+    const count = await tx.writingDeskDocument.count({ where: { profileId, jobApplicationId: jobId } })
     if (count >= MAX_WRITING_DESK_DOCUMENTS_PER_JOB) {
-      return { ok: false, reason: "limit", message: `A job can hold up to ${MAX_WRITING_DESK_DOCUMENTS_PER_JOB} documents.` }
+      return { ok: false as const, reason: "limit" as const, message: `A job can hold up to ${MAX_WRITING_DESK_DOCUMENTS_PER_JOB} documents.` }
     }
     const created = await tx.writingDeskDocument.create({
-      data: {
-        profileId,
-        jobApplicationId: job.id,
-        name,
-        documentType,
-        ...(source ?? { sourceType: "blank", sourceCvDocumentId: null, sourceLabel: "Blank document" }),
-      },
+      data: { profileId, jobApplicationId: jobId, ...data },
       select: { id: true },
     })
-    return { ok: true, id: created.id }
+    return { ok: true as const, id: created.id }
   })
 }
 
@@ -281,4 +299,65 @@ export async function copyCvToWritingDesk(profileId: string, cvId: string): Prom
   if (created.reason === "limit") return { ok: false, reason: "limit", message: created.message }
   if (created.reason === "invalid") return { ok: false, reason: "invalid", message: created.message }
   return { ok: false, reason: "not_found", message: "CV not found." }
+}
+
+/** The name a letter copied from the old cover letter editor gets in the writing desk (#469). */
+export const COPIED_COVER_LETTER_NAME = "Cover letter (from old editor)"
+
+export function getCoverLetterSourceLabel(letter: { jobTitle: string | null; company: string | null; updatedAt: Date }): string {
+  if (letter.jobTitle && letter.company) return `Cover letter - ${letter.jobTitle} at ${letter.company}`
+  if (letter.jobTitle) return `Cover letter - ${letter.jobTitle}`
+  return `Cover letter - ${letter.updatedAt.toLocaleDateString("en-GB")}`
+}
+
+export type CopyCoverLetterToWritingDeskResult =
+  | { ok: true; jobId: string; documentId: string }
+  | { ok: false; reason: "not_found" | "no_job" | "empty" | "too_long" | "limit"; message: string }
+
+/**
+ * Copies one of the profile's letters from the old cover letter editor into
+ * a NEW cover letter document on the letter's job (#469), as it is (the old
+ * letters are plain Markdown). The old letter is only read. Same lock and
+ * cap as any new document. A letter with no job, or with no content, can't
+ * be copied.
+ */
+export async function copyCoverLetterToWritingDesk(profileId: string, letterId: string): Promise<CopyCoverLetterToWritingDeskResult> {
+  const letter = await prisma.coverLetterDocument.findFirst({
+    where: { id: letterId, profileId },
+    select: {
+      id: true,
+      content: true,
+      jobApplicationId: true,
+      jobTitle: true,
+      company: true,
+      updatedAt: true,
+      jobApplication: { select: { title: true, company: true } },
+    },
+  })
+  if (!letter) return { ok: false, reason: "not_found", message: "Cover letter not found." }
+  if (!letter.jobApplicationId) {
+    return { ok: false, reason: "no_job", message: "This letter isn't linked to a job. Copy its text from Export instead." }
+  }
+  if (!letter.content.trim()) return { ok: false, reason: "empty", message: "This letter is empty, so there is nothing to copy." }
+  if (letter.content.length > MAX_WRITING_DESK_CONTENT_LENGTH) {
+    return { ok: false, reason: "too_long", message: "This letter is too long for a writing desk document." }
+  }
+  const job = await findOwnedJob(profileId, letter.jobApplicationId)
+  if (!job) return { ok: false, reason: "not_found", message: "Cover letter not found." }
+
+  const created = await insertJobDocument(profileId, job.id, {
+    name: COPIED_COVER_LETTER_NAME,
+    documentType: "cover-letter",
+    content: letter.content,
+    sourceType: "previous-cover-letter",
+    sourceCvDocumentId: null,
+    // Older letters may not carry the job's title and company themselves.
+    sourceLabel: getCoverLetterSourceLabel({
+      jobTitle: letter.jobTitle ?? letter.jobApplication?.title ?? null,
+      company: letter.company ?? letter.jobApplication?.company ?? null,
+      updatedAt: letter.updatedAt,
+    }),
+  })
+  if (!created.ok) return created
+  return { ok: true, jobId: job.id, documentId: created.id }
 }
