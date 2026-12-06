@@ -4,11 +4,14 @@ import { prisma } from '@/lib/db'
 import { requireProfile } from '@/lib/session'
 import { revalidatePath } from 'next/cache'
 import * as z from 'zod'
+import { Prisma } from '@prisma/client'
+import { activityFieldsFor, deleteExperienceRow, deleteProjectRow, experienceDeleteImpact, nextActivityOrder, withActivityOwnership, type ActivityOwner } from './activity-roles'
 import { activityOwnedBy } from './ownership'
 import { saveExperienceProperties, saveProjectProperties, type ExperienceProperties, type ProjectProperties } from './properties'
 import { readNote, saveExperienceNote, saveProjectNote, type NoteSaveResult } from './note-revision'
 import { mergeProjects } from './project-merge'
-import { ActivityInputSchema, ACTIVITY_KINDS, DEFAULT_SKILL_CATEGORY, MAX_SUMMARY_LENGTH, SkillInputSchema, normalizeSkillLevel } from './schema'
+import type { ResultInput } from './result'
+import { ActivityInputSchema, MAX_SUMMARY_LENGTH, SkillInputSchema } from './schema'
 
 export type ContactField = 'name' | 'email' | 'phone' | 'location' | 'website' | 'linkedIn' | 'github' | 'headline'
 
@@ -49,49 +52,58 @@ export async function patchProfileField(field: string, value: string): Promise<v
 
 // ── Activities ────────────────────────────────────────────────────────────────
 
-type ActivityData = { kind: string; description: string; impact?: string }
+type ActivityData = { kind: string; description: string; impact?: string | null; result?: ResultInput | null }
 
-/** Evidence belongs to exactly one owner: a role or a project. */
-export type ActivityOwner = { experienceId: string } | { projectId: string }
-
-/** The slot after the owner's last evidence, so new items land at the end instead of tying at 0. */
-async function nextActivityOrder(owner: ActivityOwner): Promise<number> {
-  const last = await prisma.roleActivity.findFirst({ where: owner, orderBy: { order: 'desc' }, select: { order: true } })
-  return (last?.order ?? -1) + 1
+/** The row fields of an activity: `result: null` clears the Json column, undefined leaves it. */
+function activityRow(data: ActivityData) {
+  const { result, ...rest } = ActivityInputSchema.parse(data)
+  return { ...rest, ...(result === undefined ? {} : { result: result === null ? Prisma.JsonNull : result }) }
 }
+
+export type { ActivityOwner }
 
 export async function createActivity(owner: ActivityOwner, data: ActivityData) {
   const { profile } = await requireProfile()
-  let ownerData: ActivityOwner
-  if ('projectId' in owner) {
-    const project = await prisma.project.findFirst({ where: { id: owner.projectId, profileId: profile.id }, select: { id: true } })
-    if (!project) throw new Error('Project not found')
-    ownerData = { projectId: project.id }
-  } else {
-    const experience = await prisma.experience.findFirst({ where: { id: owner.experienceId, profileId: profile.id }, select: { id: true } })
-    if (!experience) throw new Error('Experience not found')
-    ownerData = { experienceId: experience.id }
-  }
-  const activity = await prisma.roleActivity.create({
-    data: { ...ActivityInputSchema.parse(data), ...ownerData, tags: '[]', order: await nextActivityOrder(ownerData) },
+  const activity = await withActivityOwnership(profile.id, async (tx) => {
+    const fields = await activityFieldsFor(tx, profile.id, owner, true)
+    return tx.roleActivity.create({
+      data: { ...activityRow(data), ...fields, tags: '[]', order: await nextActivityOrder(tx, fields) },
+    })
   })
   revalidatePath('/dashboard/profile', 'layout')
   return activity
 }
 
-export async function updateActivity(id: string, data: ActivityData) {
+/** Text edits keep their order. Changing the role or label puts the evidence at the end of its new group. */
+async function saveActivity(id: string, target: ActivityOwner | null, data?: ActivityData) {
   const { profile } = await requireProfile()
-  const existing = await prisma.roleActivity.findFirst({
-    where: { id, ...activityOwnedBy(profile.id) },
+  if (typeof id !== 'string' || !id) throw new Error('Activity not found')
+  const where = { id, ...activityOwnedBy(profile.id) }
+  const activity = await withActivityOwnership(profile.id, async (tx) => {
+    const existing = await tx.roleActivity.findFirst({ where, select: { experienceId: true, projectId: true } })
+    if (!existing) throw new Error('Activity not found')
+    const fields = target ? await activityFieldsFor(tx, profile.id, target) : existing
+    const changedGroup = existing.experienceId !== fields.experienceId || existing.projectId !== fields.projectId
+    return tx.roleActivity.update({
+      where,
+      data: { ...(data ? activityRow(data) : {}), ...(changedGroup ? { ...fields, order: await nextActivityOrder(tx, fields) } : {}) },
+    })
   })
-  if (!existing) throw new Error('Activity not found')
-  const activity = await prisma.roleActivity.update({ where: { id }, data: ActivityInputSchema.parse(data) })
   revalidatePath('/dashboard/profile', 'layout')
   return activity
+}
+
+export async function moveActivity(id: string, target: ActivityOwner) {
+  await saveActivity(id, target)
+}
+
+export async function updateActivity(id: string, owner: ActivityOwner | null, data: ActivityData) {
+  return saveActivity(id, owner, data)
 }
 
 export async function deleteActivity(id: string) {
   const { profile } = await requireProfile()
+  if (typeof id !== 'string' || !id) throw new Error('Activity not found')
   await prisma.roleActivity.deleteMany({
     where: { id, ...activityOwnedBy(profile.id) },
   })
@@ -112,8 +124,9 @@ type ExperienceData = {
 
 export async function createExperience(data: ExperienceData) {
   const { profile } = await requireProfile()
+  const { company, role, location, remote, startDate, endDate, summary } = data
   const experience = await prisma.experience.create({
-    data: { ...data, profileId: profile.id },
+    data: { company, role, location, remote, startDate, endDate, summary, profileId: profile.id },
   })
   revalidatePath('/dashboard/profile', 'layout')
   return experience
@@ -124,34 +137,18 @@ const DeleteExperienceOptionsSchema = z.object({ projects: z.enum(['keep', 'dele
 /** What deleting a role takes with it, counted from the database rather than client state. */
 export async function getExperienceDeleteImpact(id: string) {
   const { profile } = await requireProfile()
-  const [evidence, projects, projectEvidence] = await Promise.all([
-    prisma.roleActivity.count({ where: { experienceId: id, experience: { profileId: profile.id } } }),
-    prisma.project.count({ where: { experienceId: id, profileId: profile.id } }),
-    prisma.roleActivity.count({ where: { project: { experienceId: id, profileId: profile.id } } }),
-  ])
-  return { evidence, projects, projectEvidence }
+  return experienceDeleteImpact(profile.id, id)
 }
 
 /**
- * `projects: 'keep'` leaves the role's projects standalone (experienceId set
- * null by the foreign key); `'delete'` removes them, and their evidence, too.
- * No default: the caller must choose. Idempotent: a role that is already gone
- * (a double click, another tab) is a no-op, not an error.
+ * `projects: 'keep'` moves the role's projects and their evidence to Independent projects; `'delete'` removes them, and
+ * their evidence, too. No default: the caller must choose. Idempotent: a role that is already gone (a double
+ * click, another tab) is a no-op, not an error.
  */
 export async function deleteExperience(id: string, options: { projects: 'keep' | 'delete' }) {
   const { projects } = DeleteExperienceOptionsSchema.parse(options)
   const { profile } = await requireProfile()
-  const experience = await prisma.experience.findFirst({ where: { id, profileId: profile.id }, select: { id: true } })
-  if (experience) {
-    if (projects === 'delete') {
-      await prisma.$transaction([
-        prisma.project.deleteMany({ where: { experienceId: id, profileId: profile.id } }),
-        prisma.experience.deleteMany({ where: { id, profileId: profile.id } }),
-      ])
-    } else {
-      await prisma.experience.deleteMany({ where: { id, profileId: profile.id } })
-    }
-  }
+  await deleteExperienceRow(profile.id, id, projects)
   revalidatePath('/dashboard/profile', 'layout')
 }
 
@@ -170,85 +167,6 @@ export async function updateExperienceNotes(id: string, summary: string, expecte
     revalidatePath('/dashboard/profile', 'layout')
   }
   return result
-}
-
-// ── Accept suggestions (bulk transactional) ───────────────────────────────────
-
-type AcceptedActivity = {
-  kind: string
-  description: string
-  impact: string | null
-  replaceId?: string // if set, update existing row instead of creating
-}
-
-type AcceptedSkill = {
-  name: string
-  category: string | null
-  level: string | null
-  replaceId?: string // if set, update existing row instead of creating
-}
-
-export type AcceptSuggestionsPayload = ActivityOwner & {
-  activities: AcceptedActivity[]
-  skills: AcceptedSkill[]
-}
-
-export async function acceptSuggestions(payload: AcceptSuggestionsPayload) {
-  const { profile } = await requireProfile()
-
-  // Verify ownership before writing anything
-  const owner: ActivityOwner = 'projectId' in payload ? { projectId: payload.projectId } : { experienceId: payload.experienceId }
-  const found = 'projectId' in owner
-    ? await prisma.project.findFirst({ where: { id: owner.projectId, profileId: profile.id }, select: { id: true } })
-    : await prisma.experience.findFirst({ where: { id: owner.experienceId, profileId: profile.id }, select: { id: true } })
-  if (!found) throw new Error('projectId' in owner ? 'Project not found' : 'Experience not found')
-  if (payload.activities.some((a) => !(ACTIVITY_KINDS as readonly string[]).includes(a.kind))) {
-    throw new Error('Invalid activity kind')
-  }
-
-  // New items go after the owner's last one, in the order they were accepted.
-  let order = await nextActivityOrder(owner)
-  await prisma.$transaction([
-    ...payload.activities.map((a) =>
-      a.replaceId
-        ? prisma.roleActivity.update({
-            where: { id: a.replaceId, ...owner },
-            data: { description: a.description, impact: a.impact ?? undefined, kind: a.kind },
-          })
-        : prisma.roleActivity.create({
-            data: {
-              ...owner,
-              kind: a.kind,
-              description: a.description,
-              impact: a.impact ?? undefined,
-              tags: '[]',
-              order: order++,
-            },
-          }),
-    ),
-    ...payload.skills.map((s) =>
-      s.replaceId
-        ? prisma.skill.update({
-            where: { id: s.replaceId, profileId: profile.id },
-            data: {
-              name: s.name,
-              ...(s.category ? { category: s.category } : {}),
-              ...(s.level ? { level: normalizeSkillLevel(s.level) } : {}),
-            },
-          })
-        : prisma.skill.create({
-            data: {
-              profileId: profile.id,
-              name: s.name,
-              category: s.category ?? DEFAULT_SKILL_CATEGORY,
-              level: normalizeSkillLevel(s.level),
-              tags: '[]',
-            },
-          }),
-    ),
-  ])
-
-  revalidatePath('/dashboard/profile', 'layout')
 }
 
 // ── Skills ────────────────────────────────────────────────────────────────────
@@ -395,22 +313,11 @@ type ProjectData = {
 
 export async function createProject(data: ProjectData) {
   const { profile } = await requireProfile()
-  const { experienceId, ...rest } = data
+  const { experienceId, name, description, url, repoUrl, startDate, endDate, status } = data
 
-  if (experienceId) {
-    const experience = await prisma.experience.findFirst({
-      where: { id: experienceId, profileId: profile.id },
-      select: { id: true },
-    })
-    if (!experience) throw new Error('Experience not found')
-  }
-
-  const project = await prisma.project.create({
-    data: {
-      ...rest,
-      experienceId,
-      profileId: profile.id,
-    },
+  const project = await withActivityOwnership(profile.id, async (tx) => {
+    const owner = await activityFieldsFor(tx, profile.id, { experienceId: experienceId ?? null })
+    return tx.project.create({ data: { name, description, url, repoUrl, startDate, endDate, status, experienceId: owner.experienceId, profileId: profile.id } })
   })
   revalidatePath('/dashboard/profile', 'layout')
   return project
@@ -439,7 +346,7 @@ export async function updateProjectNotes(id: string, notes: string, expectedRevi
 
 export async function deleteProject(id: string) {
   const { profile } = await requireProfile()
-  await prisma.project.deleteMany({ where: { id, profileId: profile.id } })
+  await deleteProjectRow(profile.id, id)
   revalidatePath('/dashboard/profile', 'layout')
 }
 

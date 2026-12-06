@@ -3,6 +3,7 @@ import { buildVault } from '@/modules/profile-map/build'
 import { vaultSource } from '@/modules/profile-map/__fixtures__/source'
 import { BLIZZARD, OLD_CO, UNITY, projectRow, writeSelection, writeVault, writeVaultSource } from '../__fixtures__/write'
 import { evidenceFromVault, evidenceTexts } from './evidence'
+import { SHAPE_A, SHAPE_B, SHAPE_TITLE } from '../__fixtures__/projects'
 
 describe('evidenceFromVault', () => {
   const vault = writeVault()
@@ -117,10 +118,10 @@ describe('certification rank (the weak-certification rule)', () => {
     expect(ev.certifications.map((c) => [c.name, c.rank])).toEqual([['Product Marketing Course', 0]])
   })
 
-  it('carries no rank when code (not the model) chose the selection, so the rule does not apply', () => {
+  it('carries a rank for a code-chosen (fallback) selection too, so the weak-certification rule applies', () => {
     const vault = withCerts([{ id: 'ww', name: 'Product Marketing Course' }])
     const ev = evidenceFromVault(vault, sel(vault, ['wc1', 'ww'], { mode: 'fallback' }), now)
-    expect(ev.certifications.map((c) => c.rank)).toEqual([undefined, undefined])
+    expect(ev.certifications.map((c) => c.rank)).toEqual([0, 1])
   })
 })
 
@@ -185,5 +186,42 @@ describe('projects ride along as evidence for the employer they belong to', () =
     const without = evidenceFromVault(writeVault(), { ...writeSelection(vault, { projects: pick('pa') }) })
     expect(ev.unresolved).toEqual([])
     expect(without.unresolved).toEqual([{ section: 'projects', id: 'pa' }])
+  })
+
+  it('caps the role overview it hands the writers', () => {
+    const src = writeVaultSource()
+    const long = Array.from({ length: 60 }, (_, i) => `Scope fact ${i} about the business.`).join(' ')
+    src.experiences = src.experiences.map((e) => ({ ...e, summary: long }))
+    const v = buildVault(src as never)
+    const e = evidenceFromVault(v, writeSelection(v))
+    expect(e.employers.some((emp) => (emp.overview ?? '').length > 100)).toBe(true)
+    for (const emp of e.employers) expect((emp.overview ?? '').length).toBeLessThanOrEqual(600)
+  })
+})
+
+describe('evidenceFromVault: project notes and atoms', () => {
+  const v = writeVault([SHAPE_A, SHAPE_B, SHAPE_TITLE])
+  const sel = (bullets: string[]) => {
+    const s = writeSelection(v)
+    s.projects = [{ id: 'pa', reason: '' }, { id: 'pbk', reason: '' }, { id: 'pt', reason: '' }] as never
+    s.employers[0].bullets = [...s.employers[0].bullets, ...bullets.map((id) => ({ id, reason: '' }))] as never
+    return s
+  }
+
+  it('gives the writer the notes digest and atoms, and marks only the title-only project thin', () => {
+    const ev = evidenceFromVault(v, sel([]))
+    const ps = ev.employers.find((e) => e.employer.key === UNITY)!.projects
+    expect(ps.map((p) => [p.id, p.thin])).toEqual([['pa', false], ['pbk', false], ['pt', true]])
+    expect(ps.find((p) => p.id === 'pa')!.text).toContain('~1,400 requests')
+    expect(ps.find((p) => p.id === 'pbk')!.text).toContain('3 weeks to 1 hour')
+  })
+
+  it('leaves atoms already selected as bullets out of the project text, and says so', () => {
+    const ev = evidenceFromVault(v, sel(['pb-a2']))
+    const unity = ev.employers.find((e) => e.employer.key === UNITY)!
+    expect(unity.activities.map((a) => a.id)).toContain('pb-a2')
+    expect(unity.projects.find((p) => p.id === 'pbk')!.text).not.toContain('Rebuilt the operating model')
+    expect(ev.projectNotes?.join(' ')).toContain('Campaign Platform')
+    expect(evidenceTexts(unity).join('\n')).toContain('75% lead-time cut')
   })
 })

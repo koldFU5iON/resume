@@ -3,7 +3,10 @@
 // that presents them as linked notes.
 
 import { parseJsonField } from '@/lib/utils'
+import { asExperienceType, experienceLabel } from '@/modules/profile/experience-type'
+import { projectEvidenceOf, roleOwnEvidence } from '@/modules/profile/ownership'
 import { evidenceLine, projectHighlights } from '@/modules/profile/project-highlights'
+import { combineImpact, parseResult } from '@/modules/profile/result'
 import { normalizeSearchProfile } from '@/modules/search-profile/schema'
 import { formatMonth, formatSpan, normalizeName, oneLine } from './format'
 import { findMentions, parseWikilinks, stripWikilinks } from './links'
@@ -172,21 +175,24 @@ export function buildVault(row: VaultSource): Vault {
     const ids: string[] = []
     for (const a of activities) {
       const kind = a.kind === 'achievement' ? 'achievement' : 'responsibility'
+      const result = parseResult(a.result)
+      const impact = combineImpact(a.impact, result)
       const note: EvidenceNote = {
         id: a.id,
         type: 'evidence',
         title: oneLine(a.description, 80),
-        gist: oneLine(evidenceLine(a)),
+        gist: oneLine(evidenceLine({ description: a.description, impact })),
         props: {
           kind,
           description: a.description,
-          impact: a.impact,
+          impact,
+          result,
           highlighted: a.highlighted,
           parentId,
         },
         links: derivedLinks(
           a.id,
-          [a.description, a.impact].filter(Boolean).join('\n'),
+          [a.description, impact].filter(Boolean).join('\n'),
           'demonstrates',
           capLinks(a.skills.filter((l) => l.status === 'confirmed'), 'demonstrates'),
           new Set(a.skills.filter((l) => l.status === 'rejected').map((l) => alias.get(l.skillId) ?? l.skillId)),
@@ -201,26 +207,31 @@ export function buildVault(row: VaultSource): Vault {
   }
 
   // ── Experiences and their evidence ──
+  const projectRoles = new Map(row.projects.map((p) => [p.id, p.experienceId] as const))
   for (const e of row.experiences) {
-    const evidenceIds = addEvidence(e.activities, e.id)
+    // An activity labelled with a project is that project's evidence (the project sits inside the role), so it is
+    // added once, under the project, whether or not it also carries the role.
+    const ownActivities = roleOwnEvidence(e.activities, projectRoles)
+    const evidenceIds = addEvidence(ownActivities, e.id)
     const projectIds = row.projects.filter((p) => p.experienceId === e.id).map((p) => p.id)
-    const achievements = e.activities.filter((a) => a.kind === 'achievement').length
+    const achievements = ownActivities.filter((a) => a.kind === 'achievement').length
     // findGaps counts contained projects' evidence toward the role; say so here too.
-    const projectEvidence = row.projects.reduce((n, p) => (p.experienceId === e.id ? n + p.activities.length : n), 0)
-    const evidenceGist = e.activities.length
-      ? evidenceCounts(achievements, e.activities.length - achievements) + (projectEvidence ? ` (+${projectEvidence} from projects)` : '')
+    const projectEvidence = row.projects.reduce((n, p) => (p.experienceId === e.id ? n + projectEvidenceOf(p.activities, p.experienceId).length : n), 0)
+    const evidenceGist = ownActivities.length
+      ? evidenceCounts(achievements, ownActivities.length - achievements) + (projectEvidence ? ` (+${projectEvidence} from projects)` : '')
       : projectEvidence ? `${projectEvidence} evidence from projects` : null
     const span = formatSpan(e.startDate, e.endDate)
     const note: ExperienceNote = {
       id: e.id,
       type: 'experience',
-      title: `${e.role} — ${e.company}`,
+      title: e.type === 'independent' ? e.role : `${e.role} — ${e.company}`,
       gist: [
-        `${e.role} at ${e.company}`,
-        span,
+        experienceLabel(e),
+        e.type === 'independent' ? null : span,
         evidenceGist,
       ].filter(Boolean).join(' · '),
       props: {
+        experienceType: asExperienceType(e.type),
         company: e.company,
         role: e.role,
         startDate: e.startDate,
@@ -242,8 +253,9 @@ export function buildVault(row: VaultSource): Vault {
 
   // ── Projects: description + notes collapse into one body ──
   for (const p of row.projects) {
-    const evidenceIds = addEvidence(p.activities, p.id)
-    const highlights = projectHighlights(p.activities, parseJsonField<unknown>(p.highlights, []))
+    const projectActivities = projectEvidenceOf(p.activities, p.experienceId)
+    const evidenceIds = addEvidence(projectActivities, p.id)
+    const highlights = projectHighlights(projectActivities, parseJsonField<unknown>(p.highlights, []))
     const body = [p.description.trim(), p.notes.trim()].filter(Boolean).join('\n\n')
     const note: ProjectNote = {
       id: p.id,
@@ -358,6 +370,11 @@ function capabilityStatus(cap: CapabilityNote): CapabilityStatus {
 }
 
 /** Typed list of a type's notes, in display order. */
+/** Jobs only: the independent experience ("Independent projects") has no dates, employer or tenure to reason about. */
+export function jobNotes(vault: Vault): ExperienceNote[] {
+  return notesOf(vault, 'experience').filter((e) => e.props.experienceType === 'employment')
+}
+
 export function notesOf<T extends NoteType>(vault: Vault, type: T): Extract<Note, { type: T }>[] {
   return vault.byType[type].map((id) => vault.notes.get(id) as Extract<Note, { type: T }>)
 }

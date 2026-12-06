@@ -7,9 +7,12 @@
  */
 
 import { employerPeriod, stintYears } from '../employers'
-import type { SelectedEmployer } from '../schema'
-import type { CertificationEvidence, EducationEvidence } from './evidence'
+import type { BulletProvenance, BulletSource, SelectedEmployer } from '../schema'
+import type { CertificationEvidence, EducationEvidence, IndependentProjectEvidence } from './evidence'
 import { plainLine } from './plain'
+import { snippetOf } from './provenance'
+import { projectAtomText, substantiveProjectAtom } from '../project-evidence'
+import { PROJECT_EVIDENCE_MAX_CHARS } from './limits'
 import { ALREADY_MARKED, certificationStatus, educationStatus } from './status'
 
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim()
@@ -49,6 +52,41 @@ export function renderEmployerEntry(e: SelectedEmployer, summary: string, bullet
   ].join('\n')
 }
 
+/** Render accepted evidence verbatim, or bounded project context when there are no atoms. */
+export function renderIndependentProject(project: IndependentProjectEvidence): {
+  markdown: string
+  bullets: BulletProvenance[]
+  projectSource: BulletSource
+  notes: string[]
+} {
+  const bullets = new Map<string, BulletProvenance>()
+  const notes: string[] = []
+  let used = 0
+  let omitted = 0
+  for (const a of project.atoms) {
+    const text = projectAtomText(a)
+    if (!substantiveProjectAtom(a, project.name)) { omitted++; continue }
+    const source: BulletSource = { id: a.id, kind: 'activity', snippet: snippetOf(text) }
+    const existing = bullets.get(text)
+    if (!existing) {
+      // Keep each complete result or omit the entire atom: no truncation inside a measurement.
+      if (used + text.length + 3 > PROJECT_EVIDENCE_MAX_CHARS) { omitted++; continue }
+      bullets.set(text, { text, sources: [source] })
+      used += text.length + 3
+    }
+    else if (!existing.sources.some((s) => s.id === source.id)) existing.sources.push(source)
+  }
+  if (omitted) notes.push(`${omitted} accepted project evidence items omitted because they were title-only, too short, or exceeded the ${PROJECT_EVIDENCE_MAX_CHARS}-character entry budget. Complete results were not truncated.`)
+  const context = project.atoms.length === 0 && !project.thin ? project.text : ''
+  const list = [...bullets.values()]
+  const body = list.length ? [':::compact-list', ...list.map((b) => `- ${b.text}`), ':::'].join('\n') : context
+  return {
+    markdown: project.name && body ? `### ${project.name}\n\n${body}` : '',
+    bullets: list, notes,
+    projectSource: { id: project.id, kind: 'project', snippet: snippetOf([project.name, context].filter(Boolean).join(' — ')) },
+  }
+}
+
 // ── Skills and tools ────────────────────────────────────────────────────────
 
 export type NameGroup = { label: string | null; names: string[] }
@@ -81,16 +119,17 @@ export type Rendered = {
  * note; a future expiry date is a held certification. An undated one is shown
  * without a date.
  *
- * Weak certification rule (Phase 3b): one with NEITHER an issuer NOR a date
- * cannot be checked and says little, so it is skipped (log note) unless it is
- * the first certification shown (`rank` 0 among those rendered, in Select's
- * relevance order). A certification with an issuer or a date is never skipped
- * by this rule, and neither is one that is in progress (it has no date by
- * nature). `rank` is undefined for a code-chosen (fallback) selection, so the
- * rule does not apply there.
+ * Weak certification rule: one with NEITHER an issuer NOR a date cannot be
+ * checked and says little, so it is skipped (log note). The first certification
+ * shown (`rank` 0, Select's most relevant) and one in progress (no date by
+ * nature) are never skipped by this rule, and a certification with an issuer or
+ * a date never is. `rank` is undefined for a code-chosen (fallback) selection,
+ * so the rule does not apply there. Nothing is shown to fill a count.
  */
 export function renderCertifications(certs: readonly CertificationEvidence[], now: Date = new Date()): Rendered {
   const notes: string[] = []
+  const isWeak = (c: CertificationEvidence) =>
+    certificationStatus(c, now) !== 'in_progress' && !c.issuer?.trim() && !c.issueDate && !c.expiryDate && (c.rank ?? 0) > 0
   const lines: string[] = []
   for (const c of certs) {
     const status = certificationStatus(c, now)
@@ -98,9 +137,8 @@ export function renderCertifications(certs: readonly CertificationEvidence[], no
       notes.push(`"${c.name}" expired in ${year(c.expiryDate as Date)} and was left out.`)
       continue
     }
-    // An in-progress certification is never "weak": it has no date by nature, and the CV shows it as "(in progress)".
-    if (status !== 'in_progress' && !c.issuer?.trim() && !c.issueDate && !c.expiryDate && (c.rank ?? 0) > 0) {
-      notes.push(`"${c.name}" has no issuer and no date, and Select did not rank it first, so it was left out.`)
+    if (isWeak(c)) {
+      notes.push(`"${c.name}" has no issuer and no date, so it was left out.`)
       continue
     }
     const dates = [c.issueDate ? year(c.issueDate) : null, c.expiryDate ? `expires ${year(c.expiryDate)}` : null].filter(Boolean).join(', ')

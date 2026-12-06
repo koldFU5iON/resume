@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { buildBriefFor } from '../__fixtures__/gathered'
 import {
-  LEAD_WITH_PROJECT_EXTRA_BULLETS, bulletAllowance, leadWithProjects, leadWithStanding, opensInPresentTense, playDownBullets, reflectsItem, shortened,
+  LEAD_WITH_PROJECT_EXTRA_BULLETS, bulletAllowance, dedupeSummary, splitSentences, leadWithProjects, leadWithStanding, opensInPresentTense, playDownBullets, reflectsItem, repeatsSummary, shortened,
   thinLeadWithProjects, trimBullets, wrongTenseLines,
 } from './bullets'
+import { leads, em } from '../__fixtures__/candidates'
 
 const brief = (over: Parameters<typeof buildBriefFor>[0] = {}) => buildBriefFor(over)
 const SOLID = 'Ran the launch campaign for the new title, set the release window and measured the first-day result against plan.'
@@ -15,31 +16,35 @@ const emp = (activities: number, projects: Array<{ name: string; text?: string }
 describe('leadWithProjects', () => {
   it('matches a selected project named in a lead-with line, years and versions ignored, and keeps the line', () => {
     const lines = ['Platform migration delivery', 'The Enemies Demo Campaign: a go-to-market and launch-timing decision', 'Unity Awards']
-    const r = leadWithProjects([{ name: 'Enemies Demo Campaign' }, { name: 'Unity Awards 2025' }, { name: 'Boot Camp' }], lines)
+    const r = leadWithProjects([{ name: 'Enemies Demo Campaign' }, { name: 'Unity Awards 2025' }, { name: 'Boot Camp' }], leads(lines))
     expect(r.map((l) => l.name)).toEqual(['Enemies Demo Campaign', 'Unity Awards 2025'])
     expect(r[0].line).toContain('go-to-market')
   })
   it('does not match on a shared generic word', () => {
-    expect(leadWithProjects([{ name: 'Enemies Demo Campaign' }], ['Launch campaign delivery'])).toEqual([])
+    expect(leadWithProjects([{ name: 'Enemies Demo Campaign' }], leads(['Launch campaign delivery']))).toEqual([])
   })
 })
 
 describe('bulletAllowance', () => {
-  it('is the allocation, and a project the brief does not lead with adds nothing', () => {
-    expect(bulletAllowance(emp(6, [{ name: 'Unity Awards 2025' }]), brief({ leadWith: ['Platform migration delivery'] }))).toBe(6)
+  it('adds one own bullet for every substantive project, led with or not', () => {
+    expect(bulletAllowance(emp(6, [{ name: 'Awards Programme 2025' }]))).toBe(7)
+    expect(bulletAllowance(emp(6, [{ name: 'Awards Programme 2025' }, { name: 'Keynote Event' }]))).toBe(8)
+  })
+  it('a thin project adds nothing', () => {
+    expect(bulletAllowance(emp(6, [{ name: 'Awards Programme 2025', text: '' }]))).toBe(6)
   })
   it('allows one more bullet for a lead-with project', () => {
     expect(LEAD_WITH_PROJECT_EXTRA_BULLETS).toBe(1)
-    expect(bulletAllowance(emp(3, [{ name: 'Enemies Demo Campaign' }]), brief({ leadWith: ['Enemies Demo Campaign launch timing'] }))).toBe(4)
+    expect(bulletAllowance(emp(3, [{ name: 'Enemies Demo Campaign' }]))).toBe(4)
   })
   it('a thin lead-with project (title only) adds no bullet: there is no evidence to write it from', () => {
-    expect(bulletAllowance(emp(3, [{ name: 'Enemies Demo Campaign', text: 'Enemies Demo Campaign:' }]), brief({ leadWith: ['Enemies Demo Campaign launch timing'] }))).toBe(3)
-    expect(leadWithProjects(emp(3, [{ name: 'Enemies Demo Campaign', text: '' }]).projects, ['Enemies Demo Campaign launch timing'])).toEqual([])
-    expect(thinLeadWithProjects(emp(3, [{ name: 'Enemies Demo Campaign', text: '' }]).projects, ['Enemies Demo Campaign launch timing'])).toMatchObject([{ name: 'Enemies Demo Campaign' }])
+    expect(bulletAllowance(emp(3, [{ name: 'Enemies Demo Campaign', text: 'Enemies Demo Campaign:' }]))).toBe(3)
+    expect(leadWithProjects(emp(3, [{ name: 'Enemies Demo Campaign', text: '' }]).projects, leads(['Enemies Demo Campaign launch timing']))).toEqual([])
+    expect(thinLeadWithProjects(emp(3, [{ name: 'Enemies Demo Campaign', text: '' }]).projects, leads(['Enemies Demo Campaign launch timing']))).toMatchObject([{ name: 'Enemies Demo Campaign' }])
   })
   it('allows one bullet for an employer that has only project evidence, and none for an empty one', () => {
-    expect(bulletAllowance(emp(0, [{ name: 'Side Gig' }]), brief())).toBe(1)
-    expect(bulletAllowance(emp(0, []), brief())).toBe(0)
+    expect(bulletAllowance(emp(0, [{ name: 'Side Gig' }]))).toBe(1)
+    expect(bulletAllowance(emp(0, []))).toBe(0)
   })
 })
 
@@ -47,6 +52,11 @@ describe('leadWithStanding', () => {
   const lead = { key: 'enemies demo campaign' }
   it('own: a bullet starts with the project', () => {
     expect(leadWithStanding(['Led the Enemies Demo Campaign, a launch-timing decision that reached 9.4M people.'], lead)).toBe('own')
+  })
+  it('own: the distinctive words (not the full name) are enough when named in the first half', () => {
+    const l = { key: 'enemies demo campaign', name: 'Enemies Demo Campaign' }
+    expect(leadWithStanding(['Led a zero-budget global campaign for the Enemies Demo for digital human tech: 7x previous demo performance, 237+ media outlets, 500K+ YouTube views in 24 hours.'], l)).toBe('own')
+    expect(leadWithStanding(['Led a zero-budget global demo campaign: 7x previous demo performance, 237+ media outlets, 500K+ YouTube views.'], l)).toBe('missing')
   })
   it('trailing: the project is only a clause at the end of another bullet', () => {
     expect(leadWithStanding(['Drove 9.4M reach across social and press for the new title launch, including the Enemies Demo Campaign.'], lead)).toBe('trailing')
@@ -60,7 +70,7 @@ describe('leadWithStanding', () => {
 })
 
 describe('trimBullets', () => {
-  const b = brief({ leadWith: ['Platform migration delivery'], emphasise: [{ item: 'Release management', why: '' }] })
+  const b = brief({ leadWith: leads(['Platform migration delivery']), emphasise: [em('Release management', '')] })
   const bullets = [
     'Ran the quarterly planning cycle.',
     'Shipped twelve titles on schedule.',
@@ -82,7 +92,7 @@ describe('trimBullets', () => {
     expect(r.trimmed).toEqual(['Three.', 'Four.'])
   })
   it('keeps the own bullet of a lead-with project ahead of every other bullet', () => {
-    const lb = brief({ leadWith: ['Enemies Demo Campaign launch timing'], emphasise: [{ item: 'Release management', why: '' }] })
+    const lb = brief({ leadWith: leads(['Enemies Demo Campaign launch timing']), emphasise: [em('Release management', '')] })
     const list = ['Owned release management for the studio.', 'Owned release management across teams.', 'Enemies Demo Campaign: chose the launch window.']
     const r = trimBullets(list, lb, [{ name: 'Enemies Demo Campaign' }], 2)
     expect(r.bullets).toContain('Enemies Demo Campaign: chose the launch window.')
@@ -100,7 +110,7 @@ describe('reflectsItem', () => {
 })
 
 describe('playDownBullets', () => {
-  const b = brief({ leadWith: ['Platform migration delivery'], emphasise: [], playDown: ['React Router 7 and Prisma/PostgreSQL build detail'] })
+  const b = brief({ leadWith: leads(['Platform migration delivery']), emphasise: [], playDown: ['React Router 7 and Prisma/PostgreSQL build detail'] })
   it('flags a bullet that IS the play-down item', () => {
     const r = playDownBullets(['Built the tracker on React Router 7 and Prisma/PostgreSQL with typed server actions.'], b)
     expect(r).toEqual([{ item: 'React Router 7 and Prisma/PostgreSQL build detail', index: 0 }])
@@ -112,7 +122,7 @@ describe('playDownBullets', () => {
     expect(playDownBullets(['Cut release time by 40% across 8 teams.', 'Ran a React workshop for the team.'], b)).toEqual([])
   })
   it('ignores words the brief also asks to lead with', () => {
-    const conflict = brief({ leadWith: ['React Router migration'], emphasise: [], playDown: ['React Router and Prisma detail'] })
+    const conflict = brief({ leadWith: leads(['React Router migration']), emphasise: [], playDown: ['React Router and Prisma detail'] })
     expect(playDownBullets(['Migrated to React Router for the studio.'], conflict)).toEqual([])
   })
 })
@@ -139,5 +149,45 @@ describe('shortened', () => {
     expect(shortened('a  b\nc')).toBe('a b c')
     expect(shortened('x'.repeat(200), 20)).toHaveLength(20)
     expect(shortened('x'.repeat(200), 20).endsWith('…')).toBe(true)
+  })
+})
+
+describe('repeatsSummary', () => {
+  const summary = 'Directed international PR strategy across EMEA, Americas and APAC.'
+  it('flags a near-verbatim copy of the summary, tense and punctuation aside', () => {
+    expect(repeatsSummary('Directed international PR strategy across EMEA, Americas & APAC', summary)).toBe(true)
+    expect(repeatsSummary('Direct international PR strategy for Americas and APAC', summary)).toBe(true)
+  })
+  it('does not flag a bullet with an outcome, a figure or its own content', () => {
+    expect(repeatsSummary('Directed international PR strategy across EMEA, lifting coverage by 30%', summary)).toBe(false)
+    expect(repeatsSummary('Cut platform release time across eight teams', summary)).toBe(false)
+    expect(repeatsSummary('PR strategy', summary)).toBe(false)
+  })
+})
+
+describe('dedupeSummary', () => {
+  it('drops an overlapping whole sentence and keeps the rest', () => {
+    expect(dedupeSummary('Directed international PR strategy for EMEA. Part of a small team.', ['Directed international PR strategy for EMEA']).summary).toBe('Part of a small team.')
+  })
+
+  it('never splits a number, a list or an abbreviation', () => {
+    const num = dedupeSummary('Led partner marketing for 1,200 studios, directing international PR strategy across regions.', ['Directed international PR strategy across regions'])
+    expect(num.summary).toBe('Led partner marketing for 1,200 studios.')
+    const list = dedupeSummary('Directed international PR strategy across EMEA, Americas and APAC.', ['Directed international PR strategy across EMEA'])
+    expect(list.summary).toBe('Directed international PR strategy across EMEA, Americas and APAC.')
+    const lead = dedupeSummary('Directed international PR strategy across regions, owning a 12-person team.', ['Directed international PR strategy across regions'])
+    expect(lead.summary).toBe('Directed international PR strategy across regions, owning a 12-person team.')
+    expect(splitSentences('Worked at Acme Inc. on e.g. launches. Led J. Smith’s team vs. rivals.')).toEqual(['Worked at Acme Inc. on e.g. launches.', 'Led J. Smith’s team vs. rivals.'])
+  })
+
+  it('removes a sentence only when the bullet covers most of the SENTENCE', () => {
+    const long = 'Directed international PR strategy across regions for 40 studios and three product lines. Part of a small team.'
+    const r = dedupeSummary(long, ['Directed international PR strategy across regions'])
+    expect(r.summary).toBe(long)
+    expect(r.unresolved).toHaveLength(1)
+  })
+
+  it('keeps a one-sentence summary whole when nothing safe can go', () => {
+    expect(dedupeSummary('Directed international PR strategy for EMEA.', ['Directed international PR strategy for EMEA'])).toMatchObject({ summary: 'Directed international PR strategy for EMEA.', removed: [], unresolved: ['Directed international PR strategy for EMEA'] })
   })
 })

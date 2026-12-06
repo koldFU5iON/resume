@@ -27,6 +27,9 @@ const baseSegmentLabels: Record<string, string> = {
   experience: "Experience",
   "job-applications": "Job Applications",
   view: "Details",
+  // Legacy editors with no nav entry, still reachable by direct URL.
+  "cv-builder": "CV Builder",
+  "cover-letters": "Cover Letters",
 }
 
 function titleCase(segment: string): string {

@@ -10,21 +10,31 @@
  * given a vault: no DB, no network.
  */
 
-import { notesOf } from '@/modules/profile-map/build'
+import { jobNotes, notesOf } from '@/modules/profile-map/build'
 import type { Vault } from '@/modules/profile-map/types'
 import { makeContactScrubber } from '@/modules/profile-map/pii'
 import { stripWikilinks } from '@/modules/profile-map/links'
 import { buildCandidates, type CandidateActivity } from '../candidates'
+import { activityPromptText, cleanProjectLine, projectEvidenceText, type ProjectAtom } from '../project-evidence'
 import type { CvSelection, SelectedEmployer } from '../schema'
-import { capProjectText } from './limits'
+import type { FigureName } from './checks'
+import { capOverview, capProjectText } from './limits'
+import { projectFigureNames } from './project-names'
 import { certificationStatus, educationStatus, isClaimedCapability } from './status'
 
-/** A selected project, routed to the employer it belongs to as extra evidence for that employer's writer. */
+/** A selected project routed to the employer it belongs to. */
 export type ProjectEvidence = {
   id: string
   name: string
-  /** Description, then the highlights; contact-scrubbed. */
+  /** Description, a digest of the notes and the project's own atoms that are not bullets themselves; contact-scrubbed (project-evidence.ts). */
   text: string
+  /** Only a title to write from (project-evidence.ts); undefined = decide from `text`. */
+  thin?: boolean
+}
+
+export type IndependentProjectEvidence = Pick<ProjectEvidence, 'id' | 'name' | 'text'> & {
+  thin: boolean
+  atoms: ProjectAtom[]
 }
 
 export type EmployerEvidence = {
@@ -33,8 +43,12 @@ export type EmployerEvidence = {
   activities: CandidateActivity[]
   /** Selected projects that belong to this employer (extra evidence: a bullet of their own or merged into one). Empty for a header-only employer. */
   projects: ProjectEvidence[]
+  /** Names only, for distinguishing similar projects even when a sibling was not selected. */
+  peerProjectNames?: string[]
   /** Selected activities no longer in the profile (or no longer under this employer). */
   missing: number
+  /** The roles' own overview text (their notes' body), contact-scrubbed, oldest role first, repeats removed and capped (OVERVIEW_MAX_CHARS); '' when the profile has none. What the summary may be drawn from, and valid evidence for the summary's figures (never a bullet's). */
+  overview?: string
 }
 
 export type CapabilityEvidence = {
@@ -68,6 +82,7 @@ export type EducationEvidence = {
 
 export type Evidence = {
   employers: EmployerEvidence[]
+  independentProjects: IndependentProjectEvidence[]
   skills: CapabilityEvidence[]
   tools: CapabilityEvidence[]
   competencies: CapabilityEvidence[]
@@ -83,6 +98,8 @@ export type Evidence = {
   unroutedProjects: Array<{ name: string; why: string }>
   /** Selected items whose id is no longer in the profile (edited since the run), by section: noted, never invented. */
   unresolved: Array<{ section: string; id: string }>
+  /** Log notes about project evidence (atoms left out of a project's text because they are bullets of their own). */
+  projectNotes?: string[]
   /** Every certification and qualification name in the profile, with whether it is still in progress: what a writer must not present as held. */
   credentials: Array<{ name: string; inProgress: boolean }>
 }
@@ -95,13 +112,36 @@ export function figureIgnoredNames(e: Pick<Evidence, 'skills' | 'tools' | 'compe
   return [
     ...[...e.skills, ...e.tools, ...e.competencies, ...e.certifications].map((c) => c.name),
     ...(e.profileCompanies ?? []),
-    ...(e.employers ?? []).flatMap((emp) => emp.projects.map((p) => p.name)),
+    ...(e.employers ?? []).flatMap(employerProjectNames),
   ]
 }
 
-/** The text a writer's figures and names may be checked against: the activities' text and impact. */
+export function employerProjectNames(e: Pick<EmployerEvidence, 'activities' | 'projects'>): string[] {
+  return [...new Set([...e.projects.map((p) => p.name), ...e.activities.flatMap((a) => a.fromProject ? [a.fromProject.name] : [])])]
+}
+
+/** The text a SUMMARY's figures may also be checked against: the same as for bullets, plus the (capped) role overview the writer was shown. Never used for a bullet. */
+export function summaryEvidenceTexts(e: EmployerEvidence): string[] {
+  return e.overview?.trim() ? [...evidenceTexts(e), e.overview] : evidenceTexts(e)
+}
+
+export function employerProjectPeers(e: EmployerEvidence): string[] {
+  return [...new Set([...employerProjectNames(e), ...(e.peerProjectNames ?? [])])]
+}
+
+export function employerProjectFigureNames(e: EmployerEvidence): FigureName[] {
+  const peers = employerProjectPeers(e)
+  return employerProjectNames(e).flatMap((name) => projectFigureNames(name, peers))
+}
+
+/** Source facts for a project-labelled activity include its recorded name. */
+export function activityEvidenceText(a: CandidateActivity): string {
+  return [a.fromProject?.name, a.text, a.impact].filter(Boolean).join('\n')
+}
+
+/** The text a writer's figures and names may be checked against. */
 export function evidenceTexts(e: EmployerEvidence): string[] {
-  return [...e.activities.flatMap((a) => [a.text, a.impact ?? '']), ...e.projects.map((p) => `${p.name}\n${p.text}`)]
+  return [...e.activities.flatMap((a) => [a.text, a.impact ?? '', ...(a.fromProject ? [a.fromProject.name] : [])]), ...e.projects.map((p) => `${p.name}\n${p.text}`)]
 }
 
 const dayMs = (d: Date) => d.getTime()
@@ -147,6 +187,8 @@ export function evidenceFromVault(vault: Vault, selection: CvSelection, now: Dat
   const byActivity = new Map<string, CandidateActivity>()
   for (const emp of buildCandidates(vault).employers) for (const a of emp.activities) byActivity.set(a.id, a)
 
+  const scrub = makeContactScrubber(vault.identity.props.contact)
+  const clean = (t: string) => scrub(stripWikilinks(t)).trim()
   const employers = selection.employers.map((employer): EmployerEvidence => {
     const roleIds = new Set(employer.roles.map((r) => r.experienceId))
     const activities: CandidateActivity[] = []
@@ -156,25 +198,46 @@ export function evidenceFromVault(vault: Vault, selection: CvSelection, now: Dat
       if (a && roleIds.has(a.experienceId)) activities.push(a)
       else missing++
     }
-    return { employer, activities, projects: [], missing }
+    const rawOverview = [...employer.roles].reverse().map((r) => vault.notes.get(r.experienceId)).flatMap((n) => (n?.type === 'experience' && n.body ? [clean(n.body)] : [])).filter(Boolean).join('\n')
+    return { employer, activities, projects: [], missing, overview: capOverview(rawOverview) }
   })
 
-  // Selected projects ride along with the employer they belong to. None is dropped silently: an unroutable one is reported.
-  const scrub = makeContactScrubber(vault.identity.props.contact)
-  const clean = (t: string) => scrub(stripWikilinks(t)).trim()
+  for (const n of vault.notes.values()) {
+    if (n.type !== 'project' || n.props.status === 'archived') continue
+    const role = n.props.experienceId ? vault.notes.get(n.props.experienceId) : undefined
+    if (role?.type === 'experience' && role.props.experienceType === 'independent') continue
+    const routed = routeProject(employers, n.props)
+    if ('index' in routed) (employers[routed.index].peerProjectNames ??= []).push(n.props.name)
+  }
+
+  const independentProjects: IndependentProjectEvidence[] = []
   const unroutedProjects: Evidence['unroutedProjects'] = []
   const unresolved: Evidence['unresolved'] = []
-  for (const { id } of selection.projects) {
+  const projectNotes: string[] = []
+  for (const id of new Set(selection.projects.map((p) => p.id))) {
     const n = vault.notes.get(id)
     if (n?.type !== 'project') { unresolved.push({ section: 'projects', id }); continue }
+    if (n.props.status === 'archived') {
+      projectNotes.push('A selected project was archived, so it is not on the CV.')
+      continue
+    }
+    const role = n.props.experienceId ? vault.notes.get(n.props.experienceId) : undefined
+    if (role?.type === 'experience' && role.props.experienceType === 'independent') {
+      const fullName = cleanProjectLine(n.props.name, scrub)
+      const name = capProjectText(fullName, 160)
+      if (name !== fullName) projectNotes.push('A selected independent project title was shortened to 160 characters for output.')
+      independentProjects.push({ id, name, ...projectEvidenceText(n, vault, { forCvOutput: true }) })
+      continue
+    }
     const routed = routeProject(employers, n.props)
     const label = n.props.name
     if (!('index' in routed)) { unroutedProjects.push({ name: label, why: routed.why }); continue }
-    employers[routed.index].projects.push({
-      id,
-      name: label,
-      text: [n.props.description, ...n.props.highlights].map((t) => clean(String(t))).filter(Boolean).join('\n'),
-    })
+    // An atom that is already a bullet of this employer is not repeated in the project's text.
+    const taken = new Set(employers[routed.index].activities.map((a) => a.id))
+    const { text, atoms, thin } = projectEvidenceText(n, vault, { excludeAtomIds: taken })
+    const dropped = atoms.filter((a) => taken.has(a.id)).length
+    if (dropped > 0) projectNotes.push(`Project "${label}": ${dropped === 1 ? '1 achievement is' : `${dropped} achievements are`} already a bullet of its own, so ${dropped === 1 ? 'it is' : 'they are'} not repeated in the project text.`)
+    employers[routed.index].projects.push({ id, name: label, text, thin })
   }
 
   const caps = (ids: ReadonlyArray<{ id: string }>, section: string): CapabilityEvidence[] =>
@@ -187,14 +250,18 @@ export function evidenceFromVault(vault: Vault, selection: CvSelection, now: Dat
     })
 
   // Rank among the certifications that will actually be rendered: an expired or removed first pick leaves the next one rank 0.
-  // The weak-certification rule only means something for a model's relevance order, so a code-chosen selection carries no rank.
+  // The weak-certification rule applies to a code-chosen (fallback) selection too: its order is by relevance.
   const certifications: CertificationEvidence[] = []
   for (const { id } of selection.certifications) {
     const n = vault.notes.get(id)
-    if (n?.type !== 'certification') { unresolved.push({ section: 'certifications', id }); continue }
+    // A short course the profile files under Education is offered as a certification (candidates.ts).
+    const course = n?.type === 'education' ? n.props : null
+    if (n?.type !== 'certification' && !course) { unresolved.push({ section: 'certifications', id }); continue }
     const rank = certifications.filter((c) => certificationStatus(c, now) !== 'expired').length
-    const c = { id, name: n.props.name, issuer: n.props.issuer, issueDate: n.props.issueDate, expiryDate: n.props.expiryDate }
-    certifications.push(selection.mode === 'model' && certificationStatus(c, now) !== 'expired' ? { ...c, rank } : c)
+    const c = course
+      ? { id, name: `${course.qualification}${course.field ? ` in ${course.field}` : ''}`, issuer: course.institution, issueDate: course.endDate, expiryDate: null as Date | null }
+      : { id, name: (n as { props: { name: string } }).props.name, issuer: (n as { props: { issuer: string | null } }).props.issuer, issueDate: (n as { props: { issueDate: Date | null } }).props.issueDate, expiryDate: (n as { props: { expiryDate: Date | null } }).props.expiryDate }
+    certifications.push(certificationStatus(c, now) !== 'expired' ? { ...c, rank } : c)
   }
   const education = selection.education.flatMap(({ id }) => {
     const n = vault.notes.get(id)
@@ -204,9 +271,11 @@ export function evidenceFromVault(vault: Vault, selection: CvSelection, now: Dat
       : []
   })
 
-  const experiences = notesOf(vault, 'experience')
+  // Jobs only: "Independent projects" is not a title or an employer the CV may claim.
+  const experiences = jobNotes(vault)
   return {
     employers,
+    independentProjects,
     skills: caps(selection.skills, 'skills'),
     tools: caps(selection.tools, 'tools'),
     competencies: caps(selection.competencies, 'competencies'),
@@ -221,20 +290,18 @@ export function evidenceFromVault(vault: Vault, selection: CvSelection, now: Dat
     ].filter((c) => c.name.trim().length >= 2),
     unroutedProjects,
     unresolved,
+    projectNotes,
     claimedNames: notesOf(vault, 'capability').filter((c) => isClaimedCapability(vault, c, now)).map((c) => c.props.name),
   }
 }
 
 /**
- * The text of one activity exactly as the experience writer is shown it
- * (without its E-label). The Review stage uses the same function, so the
- * reviewer judges a bullet against what the writer could see.
+ * The activity text and impact shown to the experience writer and Review.
+ * Recorded project labels accompany it as separate context.
  */
-export function activityPromptText(a: Pick<CandidateActivity, 'kind' | 'text' | 'impact'>): string {
-  return `${a.kind}: ${a.text}${a.impact ? ` — impact: ${a.impact}` : ''}`
-}
+export { activityPromptText }
 
-/** A project's text exactly as the experience writer is shown it (capped at PROJECT_EVIDENCE_MAX_CHARS). */
+/** A project's text exactly as the experience writer and Review are shown it: the one string projectEvidenceText built (already one line and within the cap, so the cap here is a no-op safety net). */
 export function projectPromptText(p: Pick<ProjectEvidence, 'text'>): string {
-  return capProjectText(p.text.replace(/\n+/g, ' — '))
+  return capProjectText(p.text)
 }

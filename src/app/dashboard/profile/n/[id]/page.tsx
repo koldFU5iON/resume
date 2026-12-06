@@ -1,6 +1,8 @@
 import { notFound } from 'next/navigation'
+import { experienceLabel, experienceTitle, isEmployment } from '@/modules/profile/experience-type'
 import Link from 'next/link'
 import { getFullProfile } from '@/modules/profile/queries'
+import { loadExtractionReview } from '@/modules/profile/extraction-draft'
 import { getLLMConfigStatus } from '@/modules/llm/client'
 import { requireProfile } from '@/lib/session'
 import { buildProfileSummary } from '@/lib/profile-summary'
@@ -28,11 +30,21 @@ export default async function NotePage({ params }: { params: Promise<{ id: strin
   const profileSummary = buildProfileSummary(profile)
 
   if (note.kind === 'experience' || note.kind === 'project') {
-    const [vault, allPending] = await Promise.all([loadVault(session.id), listPendingSuggestions(session.id)])
+    const owner = note.kind === 'experience' ? { experienceId: note.id } : { projectId: note.id }
+    const [vault, allPending, extractionReview] = await Promise.all([
+      loadVault(session.id), listPendingSuggestions(session.id), loadExtractionReview(session.id, owner),
+    ])
     const links = noteCapabilityLinks(vault, note.id)
     const evidenceIds = new Set(links?.evidenceIds ?? [])
     const pending = allPending.filter(s => evidenceIds.has(s.evidenceId))
-    const skills = profile.skills.map(s => ({ id: s.id, name: s.name }))
+
+    const roles = profile.experiences.map(e => ({
+      id: e.id,
+      label: experienceTitle(e),
+      independent: !isEmployment(e),
+      projects: profile.projects.filter(p => p.experienceId === e.id)
+        .map(p => ({ id: p.id, name: p.name, archived: p.status === 'archived' })),
+    }))
 
     if (note.kind === 'experience') {
       const experience = profile.experiences.find(e => e.id === note.id)!
@@ -41,11 +53,12 @@ export default async function NotePage({ params }: { params: Promise<{ id: strin
           <ProfileCoachContext
             profileSummary={profileSummary}
             activeExperienceId={experience.id}
-            activeExperienceName={`${experience.role} at ${experience.company}`}
+            activeExperienceName={experienceLabel(experience)}
           />
           <ExperienceNote
             experience={experience}
-            skills={skills}
+            extractionReview={extractionReview}
+            roles={roles}
             projects={profile.projects.filter(p => p.experienceId === experience.id)}
             links={links?.capabilities ?? []}
             pending={pending}
@@ -55,19 +68,20 @@ export default async function NotePage({ params }: { params: Promise<{ id: strin
     }
 
     const project = profile.projects.find(p => p.id === note.id)!
-    const role = note.experienceId ? profile.experiences.find(e => e.id === note.experienceId) : undefined
+    const role = profile.experiences.find(e => e.id === project.experienceId)
     return (
       <>
         <ProfileCoachContext
           profileSummary={profileSummary}
           activeExperienceId={role?.id}
-          activeExperienceName={role ? `${role.role} at ${role.company}` : undefined}
+          activeExperienceName={role ? experienceLabel(role) : undefined}
         />
         <ProjectNote
           project={project}
-          parent={role ? { id: role.id, title: `${role.role}, ${role.company}` } : null}
-          roles={profile.experiences.map(e => ({ id: e.id, label: `${e.role}, ${e.company}` }))}
-          skills={skills}
+          // Only employment has a role breadcrumb.
+          parent={role && isEmployment(role) ? { id: role.id, title: experienceTitle(role) } : null}
+          roles={roles}
+          extractionReview={extractionReview}
           links={links?.capabilities ?? []}
           pending={pending}
         />

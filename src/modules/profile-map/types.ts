@@ -9,6 +9,8 @@
 // Evidence notes sit between them: atomic claims extracted from a narrative,
 // linked to the capabilities they demonstrate.
 
+import type { Result } from '@/modules/profile/result'
+import type { ExperienceType } from '@/modules/profile/experience-type'
 import type { SearchProfile } from '@/modules/search-profile/schema'
 
 export type NoteType =
@@ -84,6 +86,8 @@ export type IdentityNote = NoteBase<'identity', {
 export type PreferencesNote = NoteBase<'preferences', SearchProfile>
 
 export type ExperienceNote = NoteBase<'experience', {
+  /** 'independent' is the timeless home for personal projects: never read as a job (dates, gaps, employers). */
+  experienceType: ExperienceType
   company: string
   role: string
   startDate: Date
@@ -109,7 +113,10 @@ export type ProjectNote = NoteBase<'project', {
 export type EvidenceNote = NoteBase<'evidence', {
   kind: 'responsibility' | 'achievement'
   description: string
+  /** The impact as readers see it: the structured `result` first, then the free text unless it only restates it (profile/result.ts combineImpact). */
   impact: string | null
+  /** The structured figure of an achievement, when the owner entered one. */
+  result: Result | null
   highlighted: boolean
   /** The narrative note that owns this atom: an experience id, or a project id. */
   parentId: string

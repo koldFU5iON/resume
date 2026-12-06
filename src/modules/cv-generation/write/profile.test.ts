@@ -8,7 +8,7 @@ import { extractJSON } from '@/modules/llm/extract-json'
 import { scripted, writeSelection, writeVault } from '../__fixtures__/write'
 import { buildBriefFor } from '../__fixtures__/gathered'
 import { evidenceFromVault } from './evidence'
-import { analyseProfile, experienceDigest, fallbackProfile, labelsFromSelected, maxCompetencyLabels, profilePrompt, writableCompetencies, writeProfile } from './profile'
+import { analyseProfile, copiesBullet, dropCopiedSentences, experienceDigest, fallbackProfile, labelsFromSelected, maxCompetencyLabels, minCompetencyLabels, profilePrompt, writableCompetencies, writeProfile, yearsClaimProblem } from './profile'
 import { requirementText } from './prompt'
 import type { WriteContext } from './types'
 
@@ -87,11 +87,31 @@ describe('writeProfile', () => {
     expect(r.headline).toBe(good.headline)
   })
 
-  it('retries when the profile is over 80 words', async () => {
-    const long = { ...good, profile: Array.from({ length: 90 }, (_, i) => `w${i}`).join(' ') }
-    const { s, result } = run([long, good])
-    await result
-    expect(s.calls[1].prompt).toMatch(/profile is 90 words; it must be at most 80/)
+  it('shortens a profile over 90 words in code at a clause boundary, with a note and no retry', async () => {
+    const first = Array.from({ length: 80 }, (_, i) => `w${i}`).join(' ')
+    const long = { ...good, profile: `${first}, and then ${Array.from({ length: 20 }, (_, i) => `x${i}`).join(' ')}` }
+    const { s, result } = run([long])
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.profileMarkdown).toBe(first)
+    expect(r.notes.join(' ')).toMatch(/Shortened the profile from 10\d to 80 words at a clause boundary \(limit 90\)/)
+  })
+
+  it('keeps an over-long profile with no clause boundary as written, noted, without a retry', async () => {
+    const long = { ...good, profile: Array.from({ length: 105 }, (_, i) => `w${i}`).join(' ') }
+    const { s, result } = run([long])
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.notes.join(' ')).toMatch(/profile is 105 words, over the limit of 90/)
+  })
+
+  it('shortens an over-long headline at a clause boundary instead of retrying', async () => {
+    const long = { ...good, headline: 'Delivery and operations leader, systems thinker, programme builder and release owner for platform teams' }
+    const { s, result } = run([long])
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.headline).toBe('Delivery and operations leader, systems thinker')
+    expect(r.notes.join(' ')).toMatch(/Shortened the headline/)
   })
 
   it('retries on a figure that is in neither the experience text nor the evidence', async () => {
@@ -234,9 +254,9 @@ describe('writeProfile', () => {
     })
 
     it('cuts a long positioning to the word limit and cleans it', () => {
-      const long = `# ${Array.from({ length: 120 }, () => 'word').join(' ')} :::`
+      const long = `# ${Array.from({ length: 150 }, () => 'word').join(' ')} :::`
       const f = fallbackProfile({ ...base, brief: { ...base.brief, positioning: long } }, digest, 'No time.')
-      expect(f.profileMarkdown.split(' ')).toHaveLength(80)
+      expect(f.profileMarkdown.split(' ')).toHaveLength(90)
       expect(f.profileMarkdown).not.toMatch(/#|:::/)
     })
   })
@@ -260,7 +280,8 @@ describe('profilePrompt and helpers', () => {
   it('lists the limits, and only evidenced competencies are writable', () => {
     expect(writableCompetencies(evidence.competencies).map((c) => c.name)).toEqual(['Cross-functional leadership'])
     const p = profilePrompt(ctx(), digest, writableCompetencies(evidence.competencies), 6)
-    expect(p).toMatch(/at most 80 words/)
+    expect(p).toMatch(/70 to 90 words/)
+    expect(p).toMatch(/4 to 5 sentences/)
     expect(p).toMatch(/at most 12 words/)
     expect(p).toMatch(/up to 6 labels.*2 to 5 words/)
   })
@@ -278,12 +299,22 @@ describe('profilePrompt and helpers', () => {
 
 describe('Phase 3b: no cross-section repetition, short competency labels, voice', () => {
   const allowed = { digest, competencies: writableCompetencies(evidence.competencies), maxLabels: 6 }
-  // The digest holds 40% (experience bullets); the profile must not restate it.
+  // The digest holds 40% (experience bullets): the profile MAY repeat it; the headline and labels may not.
   const repeating = { ...good, profile: 'Delivery leader who cut release time by 40% for platform organisations.' }
 
-  it('flags a figure that the profile shares with an experience bullet, naming it', () => {
+  it('lets the profile repeat a figure an experience bullet states', async () => {
     const a = analyseProfile(repeating, ctx(), allowed)
-    expect(a.soft.join(' ')).toMatch(/already appear in the experience bullets.*40%/)
+    expect(a.soft).toEqual([])
+    expect(a.repeatedFigures).toEqual([])
+    const { s, result } = run([repeating])
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.profileMarkdown).toContain('40%')
+  })
+
+  it('still flags a bullet figure repeated in the headline, naming it', () => {
+    const a = analyseProfile({ ...good, headline: 'Release programmes with 40% faster delivery' }, ctx(), allowed)
+    expect(a.soft.join(' ')).toMatch(/already appear in the experience bullets.*headline or competencies.*40%/)
     expect(a.why).toContain('duplicate figure 40%')
     expect(a.repeatedFigures).toEqual(['40%'])
   })
@@ -295,24 +326,85 @@ describe('Phase 3b: no cross-section repetition, short competency labels, voice'
     expect(a.soft.join(' ')).toMatch(/already appear in the experience bullets/)
   })
 
-  it('retries once with the offending figure named, records why, then accepts with a log note (never fails)', async () => {
-    const { s, result } = run([repeating, repeating])
+  it('retries once on a headline figure that repeats a bullet, records why, then accepts with a log note (never fails)', async () => {
+    const bad = { ...good, headline: 'Release programmes with 40% faster delivery' }
+    const { s, result } = run([bad, bad])
     const r = await result
     expect(s.calls).toHaveLength(2)
     expect(s.calls[1].prompt).toMatch(/already appear in the experience bullets.*40%/)
     expect(r.retryReasons).toEqual(['duplicate figure 40%'])
     expect(r.notes.join(' ')).toMatch(/Accepted with a problem after the retry: these figures already appear in the experience bullets/)
-    expect(r.profileMarkdown).toContain('40%') // accepted as written
   })
 
-  it('accepts one figure the experience bullets do not use, and flags a second', () => {
-    // 2M players is in the selected evidence but not in this digest.
+  it('accepts up to two figures in the profile and flags a third', () => {
     const d = experienceDigest([{ summary: '', bullets: ['Shipped on schedule.'] }])
-    const one = analyseProfile({ ...good, profile: 'Delivery leader behind a launch for 2M players.' }, ctx(), { ...allowed, digest: d })
-    expect(one.soft.join(' ')).not.toMatch(/at most 1 figure/)
     const two = analyseProfile({ ...good, profile: 'Delivery leader behind a launch for 2M players that saved 40% of release time.' }, ctx(), { ...allowed, digest: d })
-    expect(two.soft.join(' ')).toMatch(/at most 1 figure.*drop: 40%/)
-    expect(two.why).toContain('more than 1 figure in the profile')
+    expect(two.soft.join(' ')).not.toMatch(/at most 2 figures/)
+    const three = analyseProfile({ ...good, profile: 'Delivery leader behind a launch for 2M players that saved 40% of release time and shipped 12 titles, up 300%.' }, ctx(), { ...allowed, digest: d })
+    expect(three.soft.join(' ')).toMatch(/at most 2 figures/)
+    expect(three.why).toContain('more than 2 figures in the profile')
+  })
+
+  it('flags working-style and personality claims, softly (one retry)', async () => {
+    const a = analyseProfile({ ...good, profile: 'Delivery leader. I work best where roles are clear and I am passionate about releases.' }, ctx(), allowed)
+    expect(a.soft.join(' ')).toMatch(/working-style or personality claims.*"I work best".*"I am passionate"/)
+    expect(a.why).toContain('unsupported self-description')
+    const clean = analyseProfile({ ...good, profile: 'I run release programmes in a platform organisation.' }, ctx(), allowed)
+    expect(clean.soft.filter((x) => /personality/.test(x))).toEqual([])
+    const { s, result } = run([{ ...good, profile: 'I thrive on release work for platform teams.' }, good])
+    await result
+    expect(s.calls).toHaveLength(2)
+  })
+
+  it('does not flag domain adjectives or activities as self-description', () => {
+    for (const p of ['I run dynamic pricing programmes for platform teams.', 'I built proactive monitoring for release health.', 'I ran highly motivated squads of 8 engineers.']) {
+      expect(analyseProfile({ ...good, profile: p }, ctx(), allowed).soft.filter((x) => /personality/.test(x)), p).toEqual([])
+    }
+    for (const p of ["I'm a natural team player.", 'I am proactive and dynamic.', "I'm a big-picture thinker."]) {
+      expect(analyseProfile({ ...good, profile: p }, ctx(), allowed).soft.join(' '), p).toMatch(/personality/)
+    }
+  })
+
+  it('flags a years statement that is not exactly the supplied phrase, but does not require one', () => {
+    const c = { ...ctx(), yearsOfExperience: 10 }
+    expect(analyseProfile({ ...good, profile: "I've spent 10 years on delivery." }, c, allowed).why).toContain('years phrase not exact')
+    expect(analyseProfile({ ...good, profile: "I've spent 12+ years on delivery." }, c, allowed).why).toContain('years phrase not exact')
+    expect(analyseProfile({ ...good, profile: "I've spent 10+ years on delivery." }, c, allowed).why).not.toContain('years phrase not exact')
+    expect(analyseProfile(good, c, allowed).why).not.toContain('years phrase not exact')
+  })
+
+  describe('copying a bullet', () => {
+    it('never drops the second (figure) sentence, and uses a higher threshold for a sentence with a figure', () => {
+      const bl = ['Cut platform release time by 40% across 8 teams.']
+      const p = 'I lead delivery for platform organisations. I cut platform release time by 40% across 8 teams. I run planning for large programmes. I mentor leads through growth. I coach managers.'
+      expect(dropCopiedSentences(p, bl).dropped).toEqual([]) // sentence 2 is the figure sentence: never dropped
+      const p3 = 'I lead delivery for platform organisations. I run planning for large programmes. I cut platform release time by 40% for the finance teams. I mentor leads. I coach managers.'
+      expect(dropCopiedSentences(p3, bl).dropped).toEqual([]) // a figure sentence needs a near-identical match (here 83%)
+      expect(copiesBullet('Cut platform release time by 40% across 8 teams.', bl)).toBe(true)
+    })
+    const bullets = ['Cut platform release time by 40% across 8 teams.', 'Shipped 12 titles on schedule.']
+    it('drops a profile sentence that restates a bullet, never the first, keeping at least three sentences', () => {
+      const p = 'I lead delivery for platform organisations. I run planning for large programmes. I cut platform release time by 40% across 8 teams. I mentor leads through growth.'
+      const r = dropCopiedSentences(p, bullets)
+      expect(r.profile).toBe('I lead delivery for platform organisations. I run planning for large programmes. I mentor leads through growth.')
+      expect(r.dropped).toEqual(['I cut platform release time by 40% across 8 teams.'])
+      // Dropping would leave only two sentences: nothing is dropped, and it is reported.
+      const short = dropCopiedSentences('I lead delivery for platform organisations. I run planning for programmes. I cut platform release time by 40% across 8 teams.', bullets)
+      expect(short.profile).toContain('cut platform release time')
+      expect(short.kept).toHaveLength(1)
+    })
+    it('does not call a short or merely related sentence a copy', () => {
+      expect(copiesBullet('I shipped on schedule.', bullets)).toBe(false)
+      expect(copiesBullet('I build platform release programmes for large organisations.', bullets)).toBe(false)
+    })
+    it('is applied by writeProfile, with a note', async () => {
+      const profile = 'I lead delivery for platform organisations. I run planning for large programmes. I cut platform release time by 40% across 8 teams. I mentor leads through growth.'
+      const s = scripted((t, sch) => extractJSON(t, sch as never), [{ ...good, profile }])
+      mockJSON.mockImplementation(s.impl as never)
+      const r = await writeProfile(ctx(), digest, instructions, bullets)
+      expect(r.profileMarkdown).not.toContain('release time')
+      expect(r.notes.join(' ')).toMatch(/Dropped 1 profile sentence that restated a bullet/)
+    })
   })
 
   it('does not count small numbers as a repeated figure', () => {
@@ -323,7 +415,8 @@ describe('Phase 3b: no cross-section repetition, short competency labels, voice'
   describe('competencies are short noun-phrase labels in a :::skills block', () => {
     it('renders the labels as an inline :::skills list, at most the budget, de-duplicated', async () => {
       const labels = ['Cross-functional leadership', 'cross-functional leadership', 'Release governance', 'Programme planning', 'Stakeholder management', 'Risk and dependency management', 'Delivery operations', 'Change management']
-      const { result } = run([{ ...good, competencies: labels }], ctx({ brief: buildBriefFor({ budgets: { experiences: 2, skills: 12, tools: 10, competencies: 5, certifications: 4, education: 3, projects: 2 } }) }))
+      const comps = labels.map((name) => ({ id: name, name, category: null, level: null, claimed: false }))
+      const { result } = run([{ ...good, competencies: labels }], ctx({ evidence: { ...evidence, competencies: comps }, brief: buildBriefFor({ budgets: { experiences: 2, skills: 12, tools: 10, competencies: 5, certifications: 4, education: 3, projects: 2 } }) }))
       const r = await result
       expect(r.competenciesMarkdown).toBe(':::skills\n- Cross-functional leadership\n- Release governance\n- Programme planning\n- Stakeholder management\n- Risk and dependency management\n:::')
     })
@@ -413,16 +506,16 @@ describe('Phase 3b: no cross-section repetition, short competency labels, voice'
     })
 
     describe('labels must be grounded in the profile', () => {
-      it('flags a label that overlaps no selected competency and no evidence text: one retry, then a check note, label kept', async () => {
+      it('flags a label that overlaps no selected competency and no evidence text: one retry, then the label is dropped with a note', async () => {
         const ungrounded = { ...good, competencies: ['Cross-functional leadership', 'Blockchain tokenomics design'] }
         const { s, result } = run([ungrounded, ungrounded])
         const r = await result
         expect(s.calls).toHaveLength(2)
         expect(s.calls[1].prompt).toMatch(/match none of the selected competencies or the experience evidence.*Blockchain tokenomics design/)
         expect(r.retryReasons.join(' ')).toMatch(/Blockchain tokenomics design/)
-        expect(r.competenciesMarkdown).toContain('Blockchain tokenomics design')
-        expect(r.checks).toEqual([{ kind: 'competency', text: expect.stringContaining('"Blockchain tokenomics design"') }])
-        expect(r.notes.join(' ')).toMatch(/match none of your selected competencies or experience text: Blockchain tokenomics design/)
+        expect(r.competenciesMarkdown).not.toContain('Blockchain tokenomics design')
+        expect(r.checks).toEqual([])
+        expect(r.notes.join(' ')).toMatch(/Dropped from Core Competencies because your profile does not back them: Blockchain tokenomics design/)
       })
 
       it('does not flag a label that shares a word with a selected competency or with the evidence text', () => {
@@ -433,14 +526,20 @@ describe('Phase 3b: no cross-section repetition, short competency labels, voice'
   })
 
   describe('voice', () => {
-    it('rejects first person in the profile: retry once with feedback, record why, then accept with a log note', async () => {
-      const mine = { ...good, profile: 'I turn multi-team programmes into predictable releases for my clients.' }
-      const { s, result } = run([mine, mine])
+    it('allows first person in the profile paragraph: no retry, no note', async () => {
+      const mine = { ...good, profile: "I build release programmes that run on time. I've designed the planning cadence for platform organisations with my engineers close." }
+      const { s, result } = run([mine])
       const r = await result
-      expect(s.calls).toHaveLength(2)
-      expect(s.calls[1].prompt).toMatch(/the profile contains first person/)
-      expect(r.retryReasons).toEqual(['first person'])
-      expect(r.notes.join(' ')).toMatch(/Accepted with a problem after the retry: the profile contains first person/)
+      expect(s.calls).toHaveLength(1)
+      expect(r.retryReasons).toEqual([])
+      expect(r.profileMarkdown).toContain('I build release programmes')
+      expect(r.notes.join(' ')).not.toMatch(/first person/)
+    })
+
+    it('does not flag first person in the profile, but does flag it everywhere else', () => {
+      const a = analyseProfile({ ...good, profile: "I've built things for my teams.", headline: 'My delivery craft', competencies: ['Our delivery model'] }, ctx(), allowed)
+      expect(a.soft.filter((x) => /the profile contains/.test(x))).toEqual([])
+      expect(a.soft.filter((x) => /first person/.test(x))).toHaveLength(2) // headline and label only
     })
 
     it('rejects first person in a competency label and in the headline', () => {
@@ -451,17 +550,133 @@ describe('Phase 3b: no cross-section repetition, short competency labels, voice'
 
   describe('the prompt', () => {
     const p = profilePrompt(ctx(), digest, writableCompetencies(evidence.competencies), 6)
-    it('opens with positioning for this role, in the brief language and the job key terms', () => {
-      expect(p).toMatch(/Open with the positioning for THIS role.*brief's positioning and hidden-question language and the job's key terms/)
-      expect(p).toMatch(/what the company or product is/)
+    it('opens with the target role or domain in the job ad terms, second sentence the strongest result', () => {
+      expect(p).toMatch(/FIRST sentence names the target role or domain in the job ad's own terms/)
+      expect(p).toMatch(/second gives the strongest result with its figure/)
+      expect(p).toMatch(/what kind of company or product it is/)
     })
-    it('allows one figure, and names the ones the experience section already uses', () => {
-      expect(p).toMatch(/at most 1 in the profile and headline together/)
-      expect(p).toMatch(/those are: 40%, 2M/)
+    it('allows two figures, repeating a bullet figure in the profile only', () => {
+      expect(p).toMatch(/at most 2 in the profile and headline together/)
+      expect(p).toMatch(/profile MAY repeat the strongest figure the experience section also states/)
+      expect(p).toMatch(/the experience section uses: 40%, 2M/)
     })
-    it('asks for no pronouns and 2-5 word noun-phrase labels', () => {
-      expect(p).toMatch(/No first person \("I", "my", "we"\)/)
+    it('asks for 4-5 sentences, 70-90 words, first person, no copying and no personality claims', () => {
+      expect(p).toMatch(/4 to 5 sentences, 70 to 90 words, in the first person \("I build \.\.\.", "I've designed \.\.\."; here and nowhere else\)/)
+      expect(p).toMatch(/Never restate a bullet's sentence/)
+      expect(p).toMatch(/Never write unsupported working-style or personality claims/)
+      expect(p).toMatch(/never a job title or seniority level; no first person/)
       expect(p).toMatch(/2 to 5 words, with no numbers and no sentence/)
     })
+    it('says not to state years of experience when none is given (a career under 10 years)', () => {
+      expect(p).toContain('Do not state a number of years of experience.')
+      expect(p).not.toMatch(/stateS exactly/)
+    })
+    it('asks for the exact "N+ years" phrase only when a number is given, and accepts that number as a supported figure', () => {
+      const withYears = profilePrompt({ ...ctx(), yearsOfExperience: 15 }, digest, writableCompetencies(evidence.competencies), 6)
+      expect(withYears).toContain('states exactly "15+ years"')
+      expect(withYears).toContain('no other number of years')
+      const a = analyseProfile({ ...good, profile: "I've spent 15+ years turning programmes into predictable releases." }, { ...ctx(), yearsOfExperience: 15 }, allowed)
+      expect(a.unsupported).toEqual([])
+      expect(analyseProfile({ ...good, profile: "I've spent 15+ years turning programmes into predictable releases." }, ctx(), allowed).unsupported).toEqual(['15'])
+    })
+  })
+})
+
+describe('the years phrase describes the candidate\'s field, not the job\'s', () => {
+  const ev = {
+    profileTitles: ['Head of Communications', 'PR Manager'],
+    employers: [{ overview: 'Communications, PR and marketing for game launches and campaigns at a games and technology studio.', activities: [], projects: [] }],
+  } as unknown as Parameters<typeof yearsClaimProblem>[3]
+  const req = 'Developer marketing for an open source enterprise platform; launches and campaigns for developers'
+  it('flags the job\'s domain terms in the years sentence', () => {
+    const p = yearsClaimProblem("I've spent 20+ years turning complex technical products into launches and campaigns for developers. I led a launch.", 20, req, ev)
+    expect(p).toMatch(/developer/)
+  })
+  it('accepts the actual field with the target domain in a separate sentence', () => {
+    expect(yearsClaimProblem("I've spent 20+ years in communications, PR and marketing in games and technology. Now I focus on developer marketing.", 20, req, ev)).toBeNull()
+  })
+  it('is a soft problem in analyseProfile and the prompt asks for the actual field', () => {
+    const c = { ...ctx(), yearsOfExperience: 20, requirementText: req, evidence: { ...ctx().evidence, ...ev } }
+    const a = analyseProfile({ profile: "I've spent 20+ years turning products into open source developer launches.", headline: '', competencies: [] }, c, { digest: '', competencies: [], maxLabels: 0 })
+    expect(a.why).toContain('years phrase attached to the target domain')
+    expect(profilePrompt(c, '', [], 0)).toMatch(/ACTUAL field/)
+  })
+})
+
+describe('competency labels up to the budget (floors)', () => {
+  const comp = (name: string) => ({ id: name, name, category: null, level: null, claimed: false })
+  const names = ['Release governance', 'Programme planning', 'Stakeholder management', 'Vendor negotiation', 'Risk management', 'Team coaching', 'Budget ownership', 'Roadmap strategy']
+  const withComps = (list: string[], budget = 8) => ctx({
+    evidence: { ...evidence, competencies: list.map(comp) },
+    brief: buildBriefFor({ budgets: { experiences: 4, skills: 12, tools: 10, competencies: budget, certifications: 6, education: 3, projects: 2 } }),
+  })
+
+  it('allows up to 8 labels and asks for no minimum', () => {
+    const c = withComps(names)
+    expect(maxCompetencyLabels(c)).toBe(8)
+    expect(minCompetencyLabels(c, 8)).toBe(0)
+    const p = profilePrompt(c, digest, writableCompetencies(c.evidence.competencies), 8, 0)
+    expect(p).toMatch(/write up to 8 labels/)
+    expect(p).toMatch(/chosen competencies above and the key terms of the job's requirements/)
+  })
+
+  it('asks for no minimum with few competencies (it is not padded)', () => {
+    const c = withComps(names.slice(0, 4))
+    expect(minCompetencyLabels(c, 8)).toBe(0)
+    expect(profilePrompt(c, digest, writableCompetencies(c.evidence.competencies), 8, 0)).toMatch(/write up to 8 labels/)
+  })
+
+  it('keeps eight labels from the writer (the old cap was six)', async () => {
+    const c = withComps(names)
+    const { s, result } = run([{ ...good, competencies: names }], c)
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.competenciesMarkdown.split('\n').filter((l) => l.startsWith('- '))).toHaveLength(8)
+  })
+
+  it('does not pad the labels: a writer that returned 5 gets 5, with no retry', async () => {
+    const c = withComps(names)
+    const { s, result } = run([{ ...good, competencies: names.slice(0, 5) }], c)
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.competenciesMarkdown.split('\n').filter((l) => l.startsWith('- '))).toHaveLength(5)
+    expect(r.notes.join(' ')).not.toMatch(/to reach/)
+  })
+
+  it('still names a selected competency that no label reflects', async () => {
+    const c = withComps(names)
+    const { result } = run([{ ...good, competencies: names.slice(0, 6) }], c)
+    const r = await result
+    expect(r.notes.join(' ')).toMatch(/not reflected in Core Competencies.*Budget ownership.*Roadmap strategy/)
+  })
+})
+
+describe('ungrounded competency labels', () => {
+  const comp = (name: string) => ({ id: name, name, category: null, level: null, claimed: false })
+  const names = ['Release governance', 'Programme planning', 'Stakeholder management', 'Vendor negotiation', 'Risk management', 'Team coaching', 'Budget ownership', 'Roadmap strategy']
+  const c = () => ctx({ evidence: { ...evidence, competencies: names.map(comp) }, brief: buildBriefFor({ budgets: { experiences: 4, skills: 12, tools: 10, competencies: 8, certifications: 6, education: 3, projects: 2 } }) })
+  it('drops ungrounded labels beyond the minimum, keeping them only to reach it', async () => {
+    const odd = ['Blockchain tokenomics design', 'Quantum finance modelling']
+    const { result } = run([{ ...good, competencies: [...names.slice(0, 6), ...odd] }, { ...good, competencies: [...names.slice(0, 6), ...odd] }], c())
+    const r = await result
+    expect(r.competenciesMarkdown).not.toContain('Blockchain')
+    expect(r.competenciesMarkdown).not.toContain('Quantum')
+    expect(r.notes.join(' ')).toMatch(/Dropped from Core Competencies because your profile does not back them: Blockchain tokenomics design, Quantum finance modelling/)
+  })
+})
+
+describe('profile call output cap', () => {
+  it('leaves room for the worst-case answer several times over (thinking tokens count against the cap)', async () => {
+    const { MAX_OUTPUT_TOKENS } = await import('../schema')
+    const { PROFILE_MAX_WORDS, HEADLINE_MAX_WORDS, COMPETENCY_MAX_LABELS, COMPETENCY_LABEL_MAX_WORDS } = await import('./limits')
+    const worst = JSON.stringify({
+      profile: Array(PROFILE_MAX_WORDS).fill('implementation').join(' '),
+      headline: Array(HEADLINE_MAX_WORDS).fill('strategist').join(' '),
+      competencies: Array(COMPETENCY_MAX_LABELS).fill(Array(COMPETENCY_LABEL_MAX_WORDS).fill('capability').join(' ')),
+    })
+    const estimate = Math.ceil(worst.length / 4)
+    expect(estimate).toBeLessThan(700)
+    expect(MAX_OUTPUT_TOKENS.writeProfile).toBeGreaterThanOrEqual(estimate * 4)
+    expect(MAX_OUTPUT_TOKENS.writeProfileRetry).toBeGreaterThan(MAX_OUTPUT_TOKENS.writeProfile)
   })
 })

@@ -8,7 +8,7 @@
  * Nothing the model says is trusted:
  * - it may only target an experience bullet, an experience summary or the
  *   profile paragraph; every other section (header, titles, companies, dates,
- *   certifications, education, languages, the {{contact}} placeholder and the
+ *   projects, certifications, education, languages, the {{contact}} placeholder and the
  *   skills, tools and competencies lists) is rendered by code and read-only;
  * - CODE applies an edit only after re-running the writers' own checks on the
  *   new text (plain text and first person, figures verbatim against the
@@ -29,23 +29,28 @@
 import * as z from 'zod'
 import { composeSystem, loadCVReviewPrompt, loadWritingContext } from '@/modules/llm/prompt-context'
 import { LLMError } from '@/modules/llm/errors'
+import { yearsPhrase } from './years'
 import { completeValidated, shortReason, usageOfError, NO_USAGE, type CallUsage } from '../call'
 import {
   CV_GENERATION_FEATURES, MAX_OUTPUT_TOKENS, REVIEW_LIMITS, REVIEW_MIN_START_MS, ReviewOutputContract, ReviewOutputSchema, TEMPERATURE, TIME_BUDGET_MS,
   type AppliedEdit, type BulletProvenance, type BulletSource, type ConcernRecord, type CvAssembled, type CvBrief, type CvReview, type CvSelection,
   type DiscardedEdit, type ReviewOutput,
 } from '../schema'
+import { nearDuplicate, projectAtomText } from '../project-evidence'
 import type { Strategy } from '../strategy'
 import { isThin } from './thin'
 import { leadWithProjects, leadWithStanding, playDownBullets, shortened, wrongTenseLines } from './bullets'
 import {
-  claimedHits, credentialProblems, distinctNotableFigures, figuresIn, introducedNames, projectReflected, repeatedFigures, sharedFigures,
+  claimedHits, credentialProblems, distinctNotableFigures, figuresIn, introducedNames, normalised, repeatedFigures, selfDescriptions,
   unsupportedFigures, unsupportedProperNouns, unsupportedQualitative, wordCount,
 } from './checks'
-import { activityPromptText, evidenceTexts, figureIgnoredNames, projectPromptText, type EmployerEvidence, type Evidence } from './evidence'
+import { activityPromptText, employerProjectFigureNames, employerProjectPeers, evidenceTexts, figureIgnoredNames, summaryEvidenceTexts, projectPromptText, type EmployerEvidence, type Evidence } from './evidence'
+import { negationDrift, scopeDrift } from './fidelity'
 import { BULLET_MAX_WORDS, PROFILE_MAX_FIGURES, PROFILE_MAX_WORDS, SUMMARY_MAX_WORDS } from './limits'
 import { plainLine, plainProblems, plainReasons } from './plain'
-import { snippetOf } from './provenance'
+import { evidenceRefs, snippetOf } from './provenance'
+import { conflictingProjectEdition, namesProject, projectDisplayName, selectedProjectReflected } from './project-names'
+import { claimText, possibleRepeat, sameCitedClaim } from './repetition'
 import { briefText, data, requirementsBlock, requirementText } from './prompt'
 
 // ── The reviewable document ────────────────────────────────────────────────
@@ -136,20 +141,30 @@ export type ReviewPromptInput = {
   brief: CvBrief
   strategy: Pick<Strategy, 'mustHave' | 'niceToHave'>
   evidence: Evidence
+  /** The years the profile opener states (years.ts: computed in code, already floored); null/unset when the career is too short to state one. */
+  yearsOfExperience?: number | null
 }
 
 /** One distinct piece of evidence shown to the reviewer, by label (S1, S2...). `snippet` is the full text the writer saw (activities whole, projects capped like the writer's), not a short display snippet. */
 export type ReviewLabel = { label: string; id: string; kind: BulletSource['kind']; snippet: string }
 
-function sourceText(evidence: Pick<Evidence, 'employers'>, id: string): string | null {
+function sourceText(evidence: Pick<Evidence, 'employers'> & Partial<Pick<Evidence, 'independentProjects'>>, id: string): string | null {
   for (const e of evidence.employers) {
     const a = e.activities.find((x) => x.id === id)
-    if (a) return activityPromptText(a)
+    if (a) return `${a.fromProject ? `Recorded project “${projectDisplayName(a.fromProject.name)}”: ` : ''}${activityPromptText(a)}`
     const p = e.projects.find((x) => x.id === id)
-    if (p) return `${p.name}: ${projectPromptText(p)}`
+    if (p) return `${projectDisplayName(p.name)}: ${projectPromptText(p)}`
+  }
+  for (const p of evidence.independentProjects ?? []) {
+    if (p.id === id) return `${p.name}: ${p.text}`
+    const atom = p.atoms.find((a) => a.id === id)
+    if (atom) return projectAtomText(atom)
   }
   return null
 }
+
+/** Most selected activities (not cited by a bullet) listed per employer as evidence for its summary. */
+export const REVIEW_SUMMARY_EVIDENCE_MAX = 8
 
 /** Read-only sections whose text helps judge repetition; the rest (header, certifications, education, languages, earlier experience) are not sent. */
 const CONTEXT_KINDS = new Set(['competencies', 'tools', 'skills'])
@@ -176,13 +191,48 @@ export function reviewPrompt(input: ReviewPromptInput, doc: ReviewDoc): { prompt
       lines.push(`summary: ${ex.summary || '(none)'}`)
       for (const b of ex.bullets) {
         lines.push(`${b.id}: ${b.text}`)
-        const refs = b.sources.map(labelFor)
+        const refs = b.sources.map((src) => labelFor(src))
         if (refs.length === 0) lines.push('  evidence: (none cited)')
         for (const r of refs) lines.push(`  ${r.label} (${r.kind}): ${r.snippet}`)
       }
+      if (ex.emp) {
+        const refs = evidenceRefs(ex.emp)
+        const bullets = ex.bullets.map((b) => ({ ...b, sources: refs.filter((r) => b.sources.some((s) => s.id === r.id && s.kind === r.kind)) }))
+        const pairs = bullets.flatMap((b, i) => bullets.slice(0, i)
+          .filter((a) => possibleRepeat(a, b))
+          .map((a) => `${a.id}/${b.id}`))
+        if (pairs.length > 0) lines.push(`Check these overlapping citations for possible repeats: ${pairs.slice(0, 4).join(', ')}. Compare the claims and their full evidence before editing.`)
+      }
+      // The summary's evidence is the employer's selected activities, including the ones no bullet cites (the writer saw them all).
+      const cited = new Set(ex.bullets.flatMap((b) => b.sources.map((x) => x.id)))
+      const spare = (ex.emp?.activities ?? []).filter((a) => !cited.has(a.id)).slice(0, REVIEW_SUMMARY_EVIDENCE_MAX)
+      if (spare.length > 0) {
+        lines.push('summary evidence (selected for this employer, not cited by a bullet; a summary claim may rest on these):')
+        for (const a of spare) {
+          const r = labelFor({ id: a.id, kind: 'activity', snippet: '' })
+          lines.push(`  ${r.label} (${r.kind}): ${r.snippet}`)
+        }
+      }
+      // The role overview (capped, as the writer saw it) is evidence for the summary's scope facts and figures.
+      if (ex.emp?.overview?.trim()) lines.push(`summary scope source (the role overview; a summary figure or scope claim may rest on it, a bullet may not): ${ex.emp.overview.trim()}`)
       cv.push(lines.join('\n'))
     } else if (s.kind === 'profile' && doc.profile) {
       cv.push(`## profile\n${doc.profile.paragraph || '(none)'}`)
+    } else if (s.kind === 'projects' && s.projectSource) {
+      const project = labelFor(s.projectSource)
+      const lines = [`## ${s.id} [read-only]`, `${project.label} (${project.kind}): ${project.snippet}`]
+      for (const [i, b] of (s.bullets ?? []).entries()) {
+        lines.push(`b${i + 1}: ${b.text}`)
+        const cited = new Set<string>()
+        for (const src of b.sources) {
+          const actual = sourceText(input.evidence, src.id) ?? src.snippet
+          if (cited.has(actual)) continue
+          cited.add(actual)
+          const ref = labelFor(src)
+          lines.push(`  ${ref.label} (${ref.kind}): ${ref.snippet}`)
+        }
+      }
+      cv.push(lines.join('\n'))
     } else if (CONTEXT_KINDS.has(s.kind)) {
       cv.push(`## ${s.id} [read-only]\n${s.markdown.split('\n').filter((l) => /^\s*-\s/.test(l)).map((l) => l.replace(/^\s*-\s+/, '')).join('; ')}`)
     }
@@ -194,16 +244,19 @@ export function reviewPrompt(input: ReviewPromptInput, doc: ReviewDoc): { prompt
   const prompt = [
     '# Brief',
     briefText(input.brief),
-    `Lead with:\n${list(input.brief.leadWith)}`,
+    `Lead with:\n${list(input.brief.leadWith.map((l) => l.framing))}`,
     '# Job requirements\n\nFor judging coverage only. They are not facts about the candidate.',
     data('job_requirements', requirementsBlock(input.strategy)),
     '# Listed in the profile without evidence\n\nA bullet may name one only when the job asks for it.',
     data('claimed', list(claimed)),
     '# Still in progress\n\nNever presented as finished or held.',
     data('in_progress', list(inProgress)),
+    ...(typeof input.yearsOfExperience === 'number' && input.yearsOfExperience > 0
+      ? [`# Years of experience\n\nYears of experience (computed from the profile, supported): ${yearsPhrase(input.yearsOfExperience)}\n\nSupported evidence for the profile paragraph only. Keep that exact phrase in the profile; never remove or change it, and never raise a concern about the length of the career.`]
+      : []),
     '# Emphasise items no evidence covers',
     data('uncovered', list(input.selection.uncovered)),
-    '# The CV\n\nSection ids, bullet ids (b1, b2...) and, under each bullet, the evidence it was written from (S1, S2...).',
+    '# The CV\n\nSection ids, bullet ids (b1, b2...) and, under each bullet, the evidence it was written from (S1, S2...). When editing a bullet, keep the recorded project name wherever it identifies the work. Keep each claim with its cited project and edition. Within an employer, remove a repeated bullet only when the other bullet already states the same complete claim. Check cited evidence even when labels differ, and preserve separate outcomes, numbers, periods, scope, responsibility, mechanisms and negations. Shared wording, project names, labels or figures are insufficient on their own.',
     data('cv', cv.join('\n\n')),
     `Return the edits (at most ${REVIEW_LIMITS.maxEdits}) and the concerns (at most ${REVIEW_LIMITS.maxConcerns}) as one JSON object matching the schema, in a \`\`\`json code block. Empty lists are fine.`,
   ].join('\n\n')
@@ -219,6 +272,8 @@ export type ApplyContext = {
   brief: CvBrief
   strategy: Pick<Strategy, 'mustHave' | 'niceToHave'>
   evidence: Evidence
+  /** The code-supplied years phrase a profile edit may keep (exactly) and may not change. */
+  yearsOfExperience?: number | null
 }
 
 /** What a re-check needs to know about where the new text goes. */
@@ -245,21 +300,53 @@ export function recheckText(
   const evidenceText = texts.join('\n')
   const ownText = [evidenceText, ...ctx.evidence.profileCompanies, ...ctx.evidence.profileTitles].join('\n')
 
-  const plain = plainProblems(raw, ownText)
-  if (plain.length > 0) return { why: `the new text is not plain text (${plainReasons(raw, ownText).join(', ')})` }
+  // The profile paragraph is written in first person; bullets and summaries are not.
+  const voice = { allowFirstPerson: kind === 'profile' }
+  const plain = plainProblems(raw, ownText, voice)
+  if (plain.length > 0) return { why: `the new text is not plain text (${plainReasons(raw, ownText, voice).join(', ')})` }
   const text = plainLine(raw)
   if (!text) return { why: 'the new text is empty' }
+  const newWords = wordCount(text)
   const max = kind === 'bullet' ? BULLET_MAX_WORDS : kind === 'summary' ? SUMMARY_MAX_WORDS : PROFILE_MAX_WORDS
-  if (wordCount(text) > max) return { why: `the new text is ${wordCount(text)} words; the limit is ${max}` }
+  if (newWords > max) return { why: `the new text is ${newWords} words; the limit is ${max}` }
 
-  const names = [...figureIgnoredNames(ctx.evidence), ...(emp ? emp.projects.map((p) => p.name) : [])]
-  const unsupported = unsupportedFigures(text, texts, names)
+  const names = [...(emp ? employerProjectFigureNames(emp) : []), ...figureIgnoredNames(ctx.evidence)]
+  const years = kind === 'profile' && typeof ctx.yearsOfExperience === 'number' && ctx.yearsOfExperience > 0 ? ctx.yearsOfExperience : null
+  if (kind === 'profile') {
+    // The one years phrase is code-supplied: exactly that phrase is allowed, any other number of years is not.
+    const wrong = [...text.matchAll(/\b(\d{1,2})(\+?)\s*(?:years|yrs)\b/gi)].filter((m) => years === null || Number(m[1]) !== years || m[2] !== '+').map((m) => m[0])
+    if (wrong.length > 0) return { why: years === null ? `states a number of years of experience (${wrong.join(', ')}), which is not supported` : `changes the years of experience: state exactly "${yearsPhrase(years)}" or no number of years (found ${wrong.join(', ')})` }
+  }
+  const figureTexts = kind === 'summary' && emp ? summaryEvidenceTexts(emp) : texts
+  const unsupported = unsupportedFigures(text, years === null ? figureTexts : [...figureTexts, `${years} years of experience`], names)
   if (unsupported.length > 0) return { why: `figures not in the employer's evidence: ${unsupported.join(', ')}` }
+  if (emp) {
+    const projectClaims = ctx.evidence.independentProjects.flatMap((p) =>
+      p.atoms.length ? p.atoms.flatMap((a) => [a.text, ...(a.impact ?? '').split(/(?<=[.!?])\s+|;\s*/)]) : p.thin ? [] : p.text.split(' — '))
+    const includesClaim = (haystack: string, claim: string) =>
+      ` ${normalised(haystack).join(' ')} `.includes(` ${normalised(claim).join(' ')} `)
+    if (projectClaims.some((rawClaim) => {
+      const claim = rawClaim.replace(/^I\s+/i, '')
+      return wordCount(claim) >= 4 && (includesClaim(text, claim) || nearDuplicate(text, claim)) &&
+        ![scope.old, ...figureTexts].some((own) => includesClaim(own, claim) || nearDuplicate(own, claim))
+    })) {
+      return { why: 'attributes independent project evidence to this employer' }
+    }
+  }
   const notes: string[] = []
-  // The figures were found in the employer's evidence; say when they are not in the evidence this bullet cited.
-  if (scope.cited.length > 0) {
+  // A bullet states what ITS evidence states: a figure only in the employer's other evidence is rejected.
+  // A summary (or profile) may use any selected evidence of the employer, including activities no bullet cites.
+  if (kind === 'bullet' && scope.cited.length > 0) {
     const off = unsupportedFigures(text, scope.cited, names)
-    if (off.length > 0) notes.push(`${off.join(', ')} ${off.length === 1 ? 'is' : 'are'} not in the evidence this bullet cited (${off.length === 1 ? 'it is' : 'they are'} in the employer's other evidence).`)
+    if (off.length > 0) return { why: `${off.join(', ')} ${off.length === 1 ? 'is' : 'are'} not in the evidence this bullet cited (${off.length === 1 ? 'it is' : 'they are'} in the employer's other evidence)` }
+  }
+  // Meaning must not drift: no negation the evidence lacks, no superlative that loses its scope qualifier.
+  if (kind === 'bullet') {
+    const source = scope.cited.length > 0 ? scope.cited : texts
+    const neg = negationDrift(text, source.join('\n'))
+    if (neg.length > 0) return { why: `adds ${neg.map((n) => `"${n}"`).join(', ')}, which the evidence does not say (a rewording must not change the meaning)` }
+    const drift = scopeDrift(text, source)[0]
+    if (drift) return { why: `keeps "${drift.claim}" but drops "${drift.qualifier}", which the evidence attaches to it` }
   }
 
   const unrequested = claimedHits(text, ctx.evidence.claimedNames, { evidenceText, requirementText: requirementText(ctx.strategy) }).filter((c) => !c.requested).map((c) => c.name)
@@ -289,13 +376,14 @@ export function recheckText(
     if (hit) return { why: `is about the play-down item "${hit.item}"` }
     const wrongTense = wrongTenseLines({ summary: kind === 'summary' ? text : '', bullets: kind === 'bullet' ? [text] : [] }, scope.current)
     if (wrongTense.length > 0) return { why: 'is in the present tense for a completed result' }
-    const before = new Set(repeatedFigures(scope.others, names))
+    const before = new Set(repeatedFigures([...scope.others, scope.old], names))
     const added = repeatedFigures([...scope.others, text], names).filter((f) => !before.has(f))
     if (added.length > 0) return { why: `repeats a figure already stated in this entry or the profile: ${added.join(', ')}` }
   } else {
-    const shared = sharedFigures(text, scope.others, names)
-    if (shared.length > 0) return { why: `repeats a figure the experience section already states: ${shared.join(', ')}` }
-    if (distinctNotableFigures(text, names).length > PROFILE_MAX_FIGURES) return { why: `uses more than ${PROFILE_MAX_FIGURES} notable figure` }
+    // The profile may repeat a figure a bullet states (the top of page 1 carries the best proof); it may not use more than PROFILE_MAX_FIGURES or make working-style claims.
+    if (distinctNotableFigures(text, names).length > PROFILE_MAX_FIGURES) return { why: `uses more than ${PROFILE_MAX_FIGURES} notable figures` }
+    const selfDescribed = selfDescriptions(text)
+    if (selfDescribed.length > 0) return { why: `makes a working-style or personality claim the evidence cannot back: ${selfDescribed.join(', ')}` }
   }
   return { text, notes }
 }
@@ -312,30 +400,27 @@ export function entryRuleProblem(
   before: { summary: string; bullets: readonly string[] },
   after: { summary: string; bullets: readonly string[] },
 ): string | null {
-  for (const l of leadWithProjects(emp.projects, ctx.brief.leadWith)) {
-    if (leadWithStanding(before.bullets, l) === 'own' && leadWithStanding(after.bullets, l) !== 'own') {
+  const projectNames = employerProjectPeers(emp)
+  for (const l of leadWithProjects(emp.projects, ctx.brief.leadWith, projectNames)) {
+    if (leadWithStanding(before.bullets, l, projectNames) === 'own' && leadWithStanding(after.bullets, l, projectNames) !== 'own') {
       return `it takes away the own bullet of the lead-with project "${l.name}", which the brief asks the CV to lead with`
     }
   }
-  const all = (e: { summary: string; bullets: readonly string[] }) => [e.summary, ...e.bullets].join('\n')
   for (const p of emp.projects) {
     if (isThin(p)) continue // a project with no text may always go: it has no evidence to protect
-    if (projectReflected(all(before), p) && !projectReflected(all(after), p)) return `it leaves the selected project "${p.name}" out of the entry`
+    const reflected = (e: typeof before) => selectedProjectReflected([e.summary, ...e.bullets], p, projectNames)
+    if (reflected(before) && !reflected(after)) return `it leaves the selected project "${p.name}" out of the entry`
+  }
+  const recorded = evidenceRefs(emp).flatMap((s) => s.project ? [s.project.name] : [])
+  for (const name of new Set(recorded)) {
+    if (before.bullets.some((b) => namesProject(b, name, projectNames)) && !after.bullets.some((b) => namesProject(b, name, projectNames))) {
+      return `it removes the last bullet naming the recorded project “${name}”`
+    }
   }
   return null
 }
 
 export type ApplyResult = { applied: AppliedEdit[]; discarded: DiscardedEdit[] }
-
-/** The full text of the evidence a bullet cited, by source id. */
-function citedTexts(emp: EmployerEvidence, sources: readonly BulletSource[]): string[] {
-  return sources.flatMap((s) => {
-    const a = emp.activities.find((x) => x.id === s.id)
-    if (a) return [[a.text, a.impact ?? ''].filter(Boolean).join('\n')]
-    const p = emp.projects.find((x) => x.id === s.id)
-    return p ? [`${p.name}\n${p.text}`] : []
-  })
-}
 
 /** Applies the model's edits to `doc` (mutated) one by one, after re-checking each. Pure given its inputs. */
 export function applyEdits(doc: ReviewDoc, edits: ReviewOutput['edits'], ctx: ApplyContext): ApplyResult {
@@ -354,13 +439,12 @@ export function applyEdits(doc: ReviewDoc, edits: ReviewOutput['edits'], ctx: Ap
       if (!ex.emp) { discard('this entry has no evidence to check an edit against'); continue }
       const emp = ex.emp
       if (!bulletId) { discard('name a bullet ("b1"...) or "summary" to edit in an experience entry'); continue }
-      const profileText = doc.profile?.paragraph ?? ''
       const active = () => ex.bullets.filter((b) => !b.removed)
       const activeTexts = () => active().map((b) => b.text)
       if (bulletId.toLowerCase() === 'summary') {
         if (!ex.summary) { discard('the entry has no summary'); continue }
         if (e.action === 'remove') { discard('the summary cannot be removed (every entry keeps one): reword it instead'); continue }
-        const ok = recheckText('summary', proposed, ctx, { emp, current: ex.current, others: [...activeTexts(), profileText].filter(Boolean), old: ex.summary, cited: [] })
+        const ok = recheckText('summary', proposed, ctx, { emp, current: ex.current, others: activeTexts().filter(Boolean), old: ex.summary, cited: [] })
         if ('why' in ok) { discard(ok.why); continue }
         if (ok.text === ex.summary) { discard('the new text is the same as the old'); continue }
         const rule = entryRuleProblem(emp, ctx, { summary: ex.summary, bullets: activeTexts() }, { summary: ok.text, bullets: activeTexts() })
@@ -372,26 +456,57 @@ export function applyEdits(doc: ReviewDoc, edits: ReviewOutput['edits'], ctx: Ap
       const bullet = ex.bullets.find((b) => b.id === bulletId)
       if (!bullet) { discard(`there is no bullet "${bulletId}" in this entry`); continue }
       if (bullet.removed) { discard('that bullet was already removed'); continue }
-      const without = activeTexts().filter((t) => t !== bullet.text)
+      const siblings = active().filter((b) => b !== bullet)
+      const without = siblings.map((b) => b.text)
+      const refs = evidenceRefs(emp)
+      const resolve = (b: typeof bullet) => refs.filter((ref) => b.sources.some((s) => s.id === ref.id && s.kind === ref.kind))
+      const cited = resolve(bullet)
       if (e.action === 'remove') {
         if (active().length <= 1) { discard('it is the entry\'s last bullet, and an employer keeps at least one'); continue }
         const rule = entryRuleProblem(emp, ctx, { summary: ex.summary, bullets: activeTexts() }, { summary: ex.summary, bullets: without })
         if (rule) { discard(rule); continue }
-        applied.push({ ...base, before: shortened(bullet.text, 160), after: null, reason: e.reason, note: '' })
+        const duplicate = siblings.find((b) => sameCitedClaim({ text: b.text, sources: resolve(b) }, { text: bullet.text, sources: cited }))
+        if (!duplicate && siblings.some((b) => claimText(b.text) === claimText(bullet.text))) {
+          discard('identical wording cites distinct evidence; preserve its separate scope or clarify the wording')
+          continue
+        }
+        const transferred = duplicate ? bullet.sources.filter((s) => !duplicate.sources.some((d) => d.id === s.id && d.kind === s.kind)) : []
+        if (duplicate) duplicate.sources = [...duplicate.sources, ...transferred]
+        const note = transferred.length > 0 ? 'Kept the removed duplicate’s citations on the remaining copy.' : ''
+        applied.push({ ...base, before: shortened(bullet.text, 160), after: null, reason: e.reason, note })
         bullet.removed = true
         continue
       }
       const ok = recheckText('bullet', proposed, ctx, {
-        emp, current: ex.current, others: [ex.summary, ...without, profileText].filter(Boolean), old: bullet.text, cited: citedTexts(emp, bullet.sources),
+        emp, current: ex.current, others: [ex.summary, ...without].filter(Boolean), old: bullet.text, cited: cited.map((s) => s.text),
       })
       if ('why' in ok) { discard(ok.why); continue }
       if (ok.text === bullet.text) { discard('the new text is the same as the old'); continue }
+      if (claimText(ok.text) !== claimText(bullet.text) && without.some((text) => claimText(text) === claimText(ok.text))) {
+        discard('it repeats a claim already stated in another bullet of this entry')
+        continue
+      }
+      const projectNames = employerProjectPeers(emp)
+      const mismatched = cited.find((s) => s.project &&
+        conflictingProjectEdition(ok.text, s.project.name, projectNames) &&
+        !conflictingProjectEdition(bullet.text, s.project.name, projectNames))
+      if (mismatched?.project) { discard(`the rewording names a different edition of “${mismatched.project.name}”`); continue }
+      const citedNames = [...new Set(cited.flatMap((s) => s.project ? [s.project.name] : []))]
+      const lost = cited.find((s) => s.project &&
+        namesProject(bullet.text, s.project.name, projectNames) && !namesProject(ok.text, s.project.name, projectNames))
+      if (lost?.kind === 'activity' && lost.project) { discard(`the rewording loses the recorded project “${lost.project.name}” from this bullet`); continue }
+      const borrowed = projectNames.find((name) =>
+        !citedNames.includes(name) && !namesProject(bullet.text, name, projectNames) && namesProject(ok.text, name, projectNames) &&
+        !cited.some((s) => namesProject(s.text, name, projectNames)),
+      )
+      if (borrowed) { discard(`the rewording adds the project “${borrowed}” without support from the cited evidence`); continue }
       const after = active().map((b) => (b === bullet ? ok.text : b.text))
       const rule = entryRuleProblem(emp, ctx, { summary: ex.summary, bullets: activeTexts() }, { summary: ex.summary, bullets: after })
       if (rule) { discard(rule); continue }
+      if (lost?.project) { discard(`the rewording loses the recorded project “${lost.project.name}” from this bullet`); continue }
       // Provenance: the text is no longer the writer's. Keep the sources while the new text still states the figures the old
       // text took from them (or neither states any); otherwise clear them. Either way it is marked as edited by review.
-      const names = [...figureIgnoredNames(ctx.evidence), ...emp.projects.map((p) => p.name)]
+      const names = [...employerProjectFigureNames(emp), ...figureIgnoredNames(ctx.evidence)]
       const oldFigures = figuresIn(bullet.text, { names }).map((f) => f.key)
       const newFigures = figuresIn(ok.text, { names }).map((f) => f.key)
       const keep = oldFigures.length === 0 || newFigures.some((k) => oldFigures.includes(k))
@@ -416,7 +531,7 @@ export function applyEdits(doc: ReviewDoc, edits: ReviewOutput['edits'], ctx: Ap
       continue
     }
 
-    discard(CODE_RENDERED.has(sectionId) || sectionId === 'profile'
+    discard(CODE_RENDERED.has(sectionId) || sectionId === 'profile' || sectionId.startsWith('projects:')
       ? 'that section is rendered by code from your profile and is read-only'
       : `there is no editable section "${sectionId}"`)
   }

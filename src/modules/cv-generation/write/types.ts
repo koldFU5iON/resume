@@ -1,5 +1,5 @@
 import type { CallUsage } from '../call'
-import type { BulletProvenance, CvBrief, SectionLogEntry } from '../schema'
+import type { BulletProvenance, BulletSource, CvBrief, SectionLogEntry } from '../schema'
 import type { Strategy } from '../strategy'
 import type { Evidence } from './evidence'
 
@@ -17,6 +17,14 @@ export type WriteContext = {
   evidence: Evidence
   /** The job's requirement text (must-have then nice-to-have): what makes a claimed tool allowed in a bullet. */
   requirementText: string
+  /**
+   * The years the profile opener states, already floored (years.ts: from the
+   * earliest role start across every employer, to the nearest 5, 10 at the
+   * least): the prompt asks for exactly "<n>+ years" and the figure check
+   * accepts that number. Null or unset (a career under 10 years) the profile
+   * writer is told NOT to state a number of years.
+   */
+  yearsOfExperience?: number | null
 }
 
 /**
@@ -51,8 +59,10 @@ export type WrittenSection = {
   kind: string
   employerKey?: string
   markdown: string
-  /** An employer entry's bullets with the evidence each came from (display order). */
+  /** An employer or project entry's bullets with the evidence each came from (display order). */
   bullets?: BulletProvenance[]
+  /** The source of an independent project's heading and fallback context. */
+  projectSource?: BulletSource
   model?: string
   tokens?: { input: number; output: number }
   log: SectionLogEntry

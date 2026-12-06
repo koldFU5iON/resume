@@ -110,28 +110,34 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 const nameRe = (name: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(name.trim())}(?![\\p{L}\\p{N}])`, 'giu')
 
+/** A literal name or a matcher that masks recognized name mentions. */
+export type FigureName = string | ((text: string) => string)
+
 /** Text with the given names (skills, tools, certifications) blanked out: digits inside "ISO 27001" are part of a name, not a figure. */
-function withoutNames(text: string, names: readonly string[]): string {
+function withoutNames(text: string, names: readonly FigureName[]): string {
   let out = text
-  for (const n of names) if (/\d/.test(n) && n.trim().length >= 2) out = out.replace(nameRe(n), ' ')
+  for (const name of names) {
+    if (typeof name === 'function') out = name(out)
+    else if (/\d/.test(name) && name.trim().length >= 2) out = out.replace(nameRe(name), ' ')
+  }
   return out
 }
 
 /** The figures in a text, by value, in order of appearance. "40 percent", "forty percent" and "40%" are the same figure; 14k is 14,000. */
-export function figuresIn(text: string, opts: { names?: readonly string[]; bareOne?: boolean } = {}): Figure[] {
+export function figuresIn(text: string, opts: { names?: readonly FigureName[]; bareOne?: boolean } = {}): Figure[] {
   const t = withoutNames(text, opts.names ?? [])
   return [...digitFigures(t), ...wordFigures(t, opts.bareOne ?? false)]
 }
 
 /** The values an evidence set supports (a lone "one" counts too). */
-export function supportedFigures(evidence: readonly string[], names: readonly string[] = []): Set<string> {
+export function supportedFigures(evidence: readonly string[], names: readonly FigureName[] = []): Set<string> {
   const out = new Set<string>()
   for (const text of evidence) for (const f of figuresIn(text, { names, bareOne: true })) out.add(f.key)
   return out
 }
 
 /** Figures of `output` that no evidence text supports (by value), as written in the output. */
-export function unsupportedFigures(output: string, evidence: readonly string[], names: readonly string[] = []): string[] {
+export function unsupportedFigures(output: string, evidence: readonly string[], names: readonly FigureName[] = []): string[] {
   const ok = supportedFigures(evidence, names)
   const bad: string[] = []
   for (const f of figuresIn(output, { names })) if (!ok.has(f.key) && !bad.includes(f.raw)) bad.push(f.raw)
@@ -152,10 +158,10 @@ export function isNotableFigure(f: Figure): boolean {
   return Number(f.key) >= 100
 }
 
-const notableIn = (text: string, names: readonly string[]) => figuresIn(text, { names }).filter(isNotableFigure)
+const notableIn = (text: string, names: readonly FigureName[]) => figuresIn(text, { names }).filter(isNotableFigure)
 
 /** Notable figures (by value) that appear more than once across `parts`, as first written. */
-export function repeatedFigures(parts: readonly string[], names: readonly string[] = []): string[] {
+export function repeatedFigures(parts: readonly string[], names: readonly FigureName[] = []): string[] {
   const seen = new Map<string, { raw: string; n: number }>()
   for (const part of parts) {
     for (const f of notableIn(part, names)) {
@@ -168,7 +174,7 @@ export function repeatedFigures(parts: readonly string[], names: readonly string
 }
 
 /** Notable figures of `text` (by value) that also appear in any of `others`, as written in `text`. */
-export function sharedFigures(text: string, others: readonly string[], names: readonly string[] = []): string[] {
+export function sharedFigures(text: string, others: readonly string[], names: readonly FigureName[] = []): string[] {
   const taken = new Set(others.flatMap((o) => notableIn(o, names).map((f) => f.key)))
   const out: string[] = []
   for (const f of notableIn(text, names)) if (taken.has(f.key) && !out.includes(f.raw)) out.push(f.raw)
@@ -176,7 +182,7 @@ export function sharedFigures(text: string, others: readonly string[], names: re
 }
 
 /** The distinct notable figures in `text`, as first written. */
-export function distinctNotableFigures(text: string, names: readonly string[] = []): string[] {
+export function distinctNotableFigures(text: string, names: readonly FigureName[] = []): string[] {
   const seen = new Map<string, string>()
   for (const f of notableIn(text, names)) if (!seen.has(f.key)) seen.set(f.key, f.raw)
   return [...seen.values()]
@@ -193,7 +199,7 @@ const VERSION_WORD = /^v\d+$/
 /**
  * A project's name as it is recognised in text: case, accents and punctuation
  * ignored, and the parts that change between editions dropped: years, "v2"
- * style versions and trailing numbers ("Unity Awards 2025" and "Unity Awards"
+ * style versions and trailing numbers ("Annual Summit 2025" and "Annual Summit"
  * are the same project; "Release 7.1" is "release"). A name that is nothing but
  * such parts keeps all its words.
  */
@@ -202,6 +208,14 @@ export function projectNameKey(name: string): string {
   const words = all.filter((w) => !YEAR_WORD.test(w) && !VERSION_WORD.test(w))
   while (words.length > 0 && /^\d+$/.test(words[words.length - 1])) words.pop()
   return (words.length > 0 ? words : all).join(' ')
+}
+
+/** Words of a project name that are generic (demo, campaign, programme...): they never identify the project on their own. */
+const GENERIC_NAME_WORDS = new Set(['the', 'a', 'an', 'of', 'for', 'and', 'in', 'on', 'to', 'demo', 'campaign', 'programme', 'program', 'project', 'initiative', 'launch', 'case', 'study'])
+
+/** The words of a project name that identify it (name words minus generic ones, years and versions); empty when none remain. */
+export function distinctiveTokens(name: string): string[] {
+  return normalised(projectNameKey(name)).filter((w) => !GENERIC_NAME_WORDS.has(w) && w.length > 1)
 }
 
 /** Index (in `normalised(text)`) of the first place the whole phrase appears, or -1. */
@@ -215,24 +229,12 @@ export function phraseIndex(text: string, phrase: string): number {
 
 const isYear = (f: Figure) => YEAR_WORD.test(f.raw.replace(/^[£$€]/, '').trim())
 
-/**
- * Whether `output` (an employer's summary and bullets) reflects a selected
- * project. Covered when EITHER the project's normalised name (projectNameKey)
- * appears in it, OR one of the project's own figures appears in it (compared
- * by value, as the numbers check does; a year is not a figure here). Words the
- * name shares with ordinary activity text, or generic words, prove nothing, so
- * "Launched marketing campaign across social channels" does not cover a project
- * called "Enemies Demo Campaign", while a bullet naming "Unity Awards" covers
- * "Unity Awards 2025" even though an activity says the same words.
- * Best effort: a paraphrase with no figure is a false negative, which costs
- * one retry and a log note, never a failed run.
- */
-export function projectReflected(output: string, project: { name: string; text?: string }): boolean {
-  const key = projectNameKey(project.name)
-  if (key && phraseIndex(output, key) >= 0) return true
-  if (!project.text) return false
-  const mine = new Set(figuresIn(project.text, { names: [project.name] }).filter((f) => !isYear(f)).map((f) => f.key))
-  return mine.size > 0 && figuresIn(output, { names: [project.name] }).some((f) => !isYear(f) && mine.has(f.key))
+/** Whether a line states a figure from the project's own evidence (a bare year never counts). */
+export function projectFiguresReflected(lines: readonly string[], text: string | undefined, names: readonly FigureName[]): boolean {
+  if (!text) return false
+  const options = { names }
+  const mine = new Set(figuresIn(text, options).filter((f) => !isYear(f)).map((f) => f.key))
+  return mine.size > 0 && lines.some((line) => figuresIn(line, options).some((f) => !isYear(f) && mine.has(f.key)))
 }
 
 // ── Competency labels ───────────────────────────────────────────────────────
@@ -481,7 +483,7 @@ function nameLike(tok: string, sentenceStart: boolean): boolean {
  * all-caps acronyms, CamelCase, dotted or digit-bearing tokens such as
  * Node.js, GA4, Kubernetes, EA) that NONE of `allowed` contains. A token is
  * allowed when every word in it appears somewhere in the allowed texts
- * (case-insensitive; one-letter parts such as the "s" of "Unity's" are
+ * (case-insensitive; one-letter parts such as the "s" of "Acme's" are
  * ignored). The caller decides what is allowed: the old text, the employer's
  * evidence and the profile's own names. The job's requirement text must never
  * be passed: job keywords cannot be stuffed into a bullet. Best effort: it
@@ -515,4 +517,29 @@ export function unsupportedQualitative(text: string, allowed: readonly string[])
   const hay = allowed.map(norm).join('\n')
   const mine = norm(text)
   return QUALITATIVE.filter((q) => mine.includes(norm(q)) && !hay.includes(norm(q)))
+}
+
+// ── Unsupported self-description (profile) ──────────────────────────────────
+
+/**
+ * Working-style and personality claims a CV cannot back from evidence ("I work
+ * best where...", "passionate", "a team player"). Best-effort and soft: the
+ * profile says what the candidate did and what came of it, not what they are
+ * like. Returns the phrases found, as written. Pure.
+ */
+const SELF_DESCRIPTION: RegExp[] = [
+  /\bI (?:work|operate|perform) (?:best|well|better)\b/gi,
+  /\bI do my best work\b/gi,
+  /\bI(?:'m| am) (?:at my best|happiest|(?:highly |very |deeply )?(?:passionate|driven|motivated|committed|proactive|dynamic|dedicated))\b/gi,
+  /\bI (?:thrive|love|enjoy|believe|care deeply)\b/gi,
+  /\bI(?:'m| am) (?:a|an) [^.!?]{0,40}?\b(?:player|thinker|starter|person|learner|achiever|go-getter|worker)\b/gi,
+  /\bpassionate (?:about|for)\b/gi,
+  // Identity phrases that say what someone is like, never an activity or a domain term ("dynamic pricing", "proactive monitoring" are not flagged).
+  /\b(?:team player|self-starter|go-getter|people person|natural leader|fast learner|quick learner|results-driven|detail-oriented|hard-?working|strong work ethic|innovative thinker)\b/gi,
+]
+
+export function selfDescriptions(text: string): string[] {
+  const found: string[] = []
+  for (const re of SELF_DESCRIPTION) for (const m of text.matchAll(re)) if (!found.includes(m[0])) found.push(m[0])
+  return found
 }

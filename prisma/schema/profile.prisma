@@ -44,6 +44,7 @@ model Profile {
   jobAssessments JobAssessment[]
   jobDeepDives   JobDeepDive[]
   cvGenerations  CvGeneration[]
+  coverLetterGenerations CoverLetterGeneration[]
 }
 
 // One table for every capability: skills, tools and competencies (kind).
@@ -82,6 +83,9 @@ model Experience {
   endDate         DateTime?
   location        String?
   remote          Boolean   @default(false)
+  // "employment" (a job) or "independent" (timeless home for personal projects; never read as a job
+  // by date, gap or employer logic). See docs/superpowers/specs/2026-11-19-profile-model-simplification-design.md.
+  type            String    @default("employment")
   // Markdown source notes. Recognized H2 tags (## Overview, ## Responsibilities,
   // ## Achievements, ## Skills) drive deterministic local extraction; prose
   // under no recognized heading feeds the LLM extraction step. Issue #26.
@@ -97,24 +101,28 @@ model Experience {
   activities RoleActivity[]
   skills     ExperienceSkill[]
   projects   Project[]
+  extractionDraft ProfileExtractionDraft?
 
   @@index([profileId])
 }
 
 model RoleActivity {
   id           String   @id @default(cuid())
-  experienceId String?
+  experienceId String
   projectId    String?
   kind         String // "responsibility" | "achievement"
   description  String
   impact       String?
+  // Structured figure of an achievement: { measure, value, baseline?, period? }.
+  // Validated by src/modules/profile/result.ts; the free-text impact stays.
+  result       Json?
   highlighted  Boolean  @default(false)
   order        Int      @default(0)
   tags         String   @default("[]")
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  experience Experience?         @relation(fields: [experienceId], references: [id], onDelete: Cascade)
+  experience Experience          @relation(fields: [experienceId], references: [id], onDelete: Cascade)
   project    Project?            @relation(fields: [projectId], references: [id], onDelete: Cascade)
   skills     RoleActivitySkill[]
 
@@ -125,7 +133,7 @@ model RoleActivity {
 model Project {
   id           String    @id @default(cuid())
   profileId    String
-  experienceId String?
+  experienceId String
   name         String
   description  String
   notes        String    @default("")
@@ -142,12 +150,26 @@ model Project {
   updatedAt    DateTime  @updatedAt
 
   profile    Profile     @relation(fields: [profileId], references: [id], onDelete: Cascade)
-  experience Experience? @relation(fields: [experienceId], references: [id], onDelete: SetNull)
+  experience Experience  @relation(fields: [experienceId], references: [id], onDelete: NoAction)
   skills     ProjectSkill[]
   activities RoleActivity[]
+  extractionDraft ProfileExtractionDraft?
 
   @@index([profileId])
   @@index([experienceId])
+}
+
+// One draft per note. The database requires exactly one source relation.
+model ProfileExtractionDraft {
+  id            String  @id @default(cuid())
+  experienceId  String? @unique
+  projectId     String? @unique
+  sourceVersion String
+  version       Int     @default(1)
+  content       Json
+
+  experience Experience? @relation(fields: [experienceId], references: [id], onDelete: Cascade)
+  project    Project?    @relation(fields: [projectId], references: [id], onDelete: Cascade)
 }
 
 model Education {

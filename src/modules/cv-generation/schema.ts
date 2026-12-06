@@ -9,7 +9,7 @@
  */
 
 import * as z from 'zod'
-import { BUDGET_CAPS, FLAT_SECTIONS, MAX_RELEVANCE, MIN_RELEVANCE, NEUTRAL_RELEVANCE, type BudgetSection } from './caps'
+import { BUDGET_CAPS, BUDGET_FLOORS, clampBudgetValue, FLAT_SECTIONS, MAX_RELEVANCE, MIN_RELEVANCE, NEUTRAL_RELEVANCE, type BudgetSection } from './caps'
 
 // ── Run lifecycle ───────────────────────────────────────────────────────────
 
@@ -149,9 +149,14 @@ export const MAX_OUTPUT_TOKENS = {
   /** Skills grouping: names only. */
   writeSkills: 1_500,
   writeSkillsRetry: 3_000,
-  /** Profile, headline and competencies. */
-  writeProfile: 1_500,
-  writeProfileRetry: 3_000,
+  /**
+   * Profile, headline and competencies. The answer itself is about 300 tokens
+   * (110 words, a headline, 8 labels), but the default role may be a model that
+   * thinks first and thinking counts against the cap: 1,500 was cut off in a
+   * real run (2.5k out, retried).
+   */
+  writeProfile: 4_000,
+  writeProfileRetry: 8_000,
   /** Review: at most 8 edits and 5 concerns, each short. */
   review: 3_000,
   reviewRetry: 6_000,
@@ -172,7 +177,7 @@ export const SELECTION_REUSE_WINDOW_MS = SELECTION_REUSE_WINDOW_DAYS * 24 * 60 *
  * writers): a stored selection from before the change must not be reused. A prompt
  * edit by the user needs no bump: the effective prompt texts are hashed too.
  */
-export const SELECTION_PIPELINE_VERSION = 1
+export const SELECTION_PIPELINE_VERSION = 10
 
 /** A failed run whose Brief and Select were paid for may still donate them: only these failures happened AFTER Select (at Land), so the stored pair is whole. */
 export const REUSABLE_FAILURE_KINDS = ['draft_exists', 'document_limit'] as const
@@ -218,9 +223,9 @@ export const LOG_ENTRY_STATUSES = ['ok', 'skipped', 'failed'] as const
 
 /** One section's own row under the Write stage: what writing that section cost and noted. */
 export const SectionLogEntrySchema = z.object({
-  /** Stable id, e.g. "experience:unity", "skills", "profile". */
+  /** Stable id, e.g. "experience:acme-cloud", "skills", "profile". */
   id: z.string(),
-  /** What the page shows, e.g. "Experience: Snr. Program Manager — Unity". */
+  /** What the page shows, e.g. "Experience: Snr. Program Manager — Acme Cloud". */
   label: z.string(),
   /** ok: written; skipped: nothing to write; failed: the run failed here. */
   status: z.enum(LOG_ENTRY_STATUSES).default('ok'),
@@ -346,37 +351,101 @@ function capped<T extends z.ZodType>(item: T, max: number, description: string) 
   return z.array(item).describe(`${description} (at most ${max})`).transform((a) => a.slice(0, max))
 }
 
-/** A count clamped into 0..cap (1..cap for roles: the CV always has one) instead of failing. */
+/**
+ * A count clamped into [floor, ceiling] (caps.ts): the Brief may raise a
+ * budget up to its ceiling but never go below the floor, so a stored Brief's
+ * out-of-range number reads as the floor instead of failing.
+ */
 function budget(section: BudgetSection, description: string) {
-  const cap = BUDGET_CAPS[section]
-  const min = section === 'experiences' ? 1 : 0
-  return z.number().describe(`${description} (an integer from ${min} to ${cap})`)
-    .transform((v) => Math.min(cap, Math.max(min, Math.round(v))))
+  return z.number().describe(`${description} (an integer from ${BUDGET_FLOORS[section]} to ${BUDGET_CAPS[section]})`)
+    .transform((v) => clampBudgetValue(section, v))
+}
+
+/** A lead-with or emphasise item: a short proper `name` or topic to match evidence by, and the `framing` sentence that tells the writers how to use it. */
+export type BriefItem = { name: string; framing: string }
+
+const NAME_MAX = 80
+const FRAMING_MAX = 200
+
+/**
+ * The short name of an old-shape item (a plain sentence): the text before the
+ * first ':' when there is one, else the first quoted phrase, else the first
+ * run of capitalised words (not just a sentence's first word), else the first
+ * few words. Pure.
+ */
+export function deriveItemName(text: string): string {
+  const t = text.trim()
+  const colon = t.indexOf(':')
+  if (colon > 0 && colon <= NAME_MAX) return t.slice(0, colon).trim()
+  const quoted = t.match(/(?:^|\s)["“‘']([^"”’']{2,80})["”’']/)
+  if (quoted) return quoted[1].trim()
+  const run = [...t.matchAll(/[A-Z0-9][\w&.+#'-]*(?:\s+(?:(?:of|&)\s+)?[A-Z0-9][\w&.+#'-]*)*/g)]
+    .find((m) => m[0].includes(' ') || (m.index ?? 0) > 0)
+  if (run) return run[0].trim().slice(0, NAME_MAX)
+  return t.split(/\s+/).slice(0, 6).join(' ').slice(0, NAME_MAX)
+}
+
+/** Reads the new `{ name, framing }` shape, or an old plain string (the framing; the name is derived). */
+function briefItemShape(v: unknown): unknown {
+  if (typeof v === 'string') return { name: deriveItemName(v), framing: v }
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    // Old emphasise shape: { item, why }.
+    const framing = typeof o.framing === 'string' ? o.framing : typeof o.item === 'string' ? o.item : undefined
+    const name = typeof o.name === 'string' && o.name.trim() ? o.name : framing !== undefined ? deriveItemName(framing) : undefined
+    if (framing !== undefined) return { ...o, name, framing }
+    // A name with no framing: the name stands as its own framing (never fail the whole Brief).
+    if (typeof o.name === 'string' && o.name.trim()) return { ...o, framing: o.name }
+  }
+  return v
+}
+
+const itemFields = {
+  name: cutText(NAME_MAX, 'The short proper name or topic evidence is matched by, e.g. "Acme Cloud" or "Customer Portal Redesign"'),
+  framing: cutText(FRAMING_MAX, 'The sentence that frames it for the writers'),
+}
+const leadWithObject = z.object(itemFields)
+const emphasiseObject = z.object({ ...itemFields, why: cutText(200, 'Why it matters for this role') })
+
+/**
+ * The brief object for one item flavour: `tolerant` reads the old shapes too
+ * (what the stored-Brief reader and the model-answer parser use); the strict
+ * one has only the new shape, because a preprocess step cannot be written as
+ * the JSON Schema the model is shown.
+ */
+function briefSchema(tolerant: boolean) {
+  const read = <T extends z.ZodType>(item: T) => (tolerant ? z.preprocess(briefItemShape, item) : item)
+  return z.object({
+    hiddenQuestion: cutText(400, 'The problem this role is hired to solve, in 1–2 sentences'),
+    leadWith: capped(read(leadWithObject), 4, 'What the CV should open with'),
+    emphasise: capped(read(emphasiseObject), 6, 'What to emphasise'),
+    playDown: capped(cutText(160, 'Item'), 4, 'What to play down or leave out'),
+    positioning: cutText(400, '1–2 sentences on the story the CV tells'),
+    tone: cutText(160, 'Voice for the writing, e.g. "plain and specific, senior but not grand"'),
+    budgets: z.object({
+      experiences: budget('experiences', 'Employers to show with bullets'),
+      skills: budget('skills', 'Skills to show'),
+      tools: budget('tools', 'Tools to show'),
+      competencies: budget('competencies', 'Competencies to show'),
+      certifications: budget('certifications', 'Certifications to show'),
+      education: budget('education', 'Education entries to show'),
+      projects: budget('projects', 'Projects to show'),
+    }),
+  })
 }
 
 /**
  * Stage 1 output. Strategy fields mirror the deep dive's `cvStrategy`
  * (`leadWith`, `emphasise`, `playDown`, `positioning`) so either source feeds
- * the same shape. The budgets are the model's request; select.ts clamps them
- * again against caps.ts, so a stored brief can never ask for more than a cap.
+ * the same shape. The budgets are the model's request; they are clamped to
+ * [floor, ceiling] (caps.ts) by this schema and again in select.ts, so a stored
+ * brief can never ask for more than a ceiling or less than a floor. Lead-with
+ * and emphasise items are `{ name, framing }` (emphasise also `why`); the
+ * reader also accepts the old shape (a plain string, or `{ item, why }`).
  */
-export const CvBriefSchema = z.object({
-  hiddenQuestion: cutText(400, 'The problem this role is hired to solve, in 1–2 sentences'),
-  leadWith: capped(cutText(160, 'Item'), 4, 'What the CV should open with'),
-  emphasise: capped(z.object({ item: cutText(160, 'Item'), why: cutText(200, 'Why it matters for this role') }), 6, 'What to emphasise'),
-  playDown: capped(cutText(160, 'Item'), 4, 'What to play down or leave out'),
-  positioning: cutText(400, '1–2 sentences on the story the CV tells'),
-  tone: cutText(160, 'Voice for the writing, e.g. "plain and specific, senior but not grand"'),
-  budgets: z.object({
-    experiences: budget('experiences', 'Employers to show with bullets'),
-    skills: budget('skills', 'Skills to show'),
-    tools: budget('tools', 'Tools to show'),
-    competencies: budget('competencies', 'Competencies to show'),
-    certifications: budget('certifications', 'Certifications to show'),
-    education: budget('education', 'Education entries to show'),
-    projects: budget('projects', 'Projects to show'),
-  }),
-})
+export const CvBriefSchema = briefSchema(true)
+/** The same shape without the old-shape reader: what the model is shown as its JSON Schema. */
+export const CvBriefOutputSchema = briefSchema(false)
 export type CvBrief = z.infer<typeof CvBriefSchema>
 
 /** Employers that show bullets: the Brief's `budgets.experiences` (the key predates employers and is kept so stored briefs parse). Use this, not the raw key. */
@@ -540,7 +609,7 @@ export function parseSelection(value: unknown): CvSelection | null {
 
 /** The kinds of section the writers and code produce. */
 export const ASSEMBLED_SECTION_KINDS = [
-  'header', 'profile', 'competencies', 'experience', 'tools', 'skills', 'certification', 'education', 'languages',
+  'header', 'profile', 'competencies', 'experience', 'projects', 'tools', 'skills', 'certification', 'education', 'languages',
 ] as const
 export type AssembledSectionKind = typeof ASSEMBLED_SECTION_KINDS[number]
 
@@ -565,15 +634,16 @@ export type BulletProvenance = z.infer<typeof BulletProvenanceSchema>
 /**
  * One section of the assembled CV. `model` is the model that wrote it (absent
  * when code rendered it); `tokens` its total tokens. An experience section is
- * one employer (`employerKey`). `bullets` (Phase 3d) is the provenance of an
- * employer entry's bullets, in display order; absent on runs stored before it
- * and on every other section, and a malformed entry inside it is dropped.
+ * one employer (`employerKey`). An independent Projects entry has its own
+ * heading/context source (`projectSource`). `bullets` carries the provenance
+ * of either kind of entry in display order; absent on runs stored before it.
  */
 export const AssembledSectionSchema = z.object({
   id: z.string(),
   kind: z.string(),
   employerKey: z.string().optional(),
   markdown: z.string(),
+  projectSource: BulletSourceSchema.optional().catch(undefined),
   model: z.string().optional(),
   tokens: z.object({ input: z.number().nonnegative().default(0), output: z.number().nonnegative().default(0) }).optional(),
   bullets: z.array(z.unknown()).optional().transform((items) =>
@@ -627,7 +697,7 @@ export const CONCERN_KIND_LABEL: Record<ConcernKind, string> = {
 /** One edit the Review model proposes. `bulletId` may be null or missing (the profile paragraph has none); both read as undefined. */
 export const ReviewEditSchema = z.object({
   target: z.object({
-    sectionId: z.string().describe('The section id exactly as listed, e.g. "experience:unity" or "profile"'),
+    sectionId: z.string().describe('The section id exactly as listed, e.g. "experience:acme-cloud" or "profile"'),
     bulletId: z.string().nullish().describe('A bullet id of that section ("b1", "b2"...) or "summary"; leave out (or null) to edit the profile paragraph').transform((v) => v ?? undefined),
   }),
   action: z.enum(REVIEW_ACTIONS),

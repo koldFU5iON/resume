@@ -78,7 +78,7 @@ describe('buildVault', () => {
 describe('project-owned evidence', () => {
   const base = vaultSource()
   const act = (id: string, description: string, order: number, over = {}) => ({
-    id, experienceId: null, projectId: 'pr1', kind: 'achievement', description, impact: null, highlighted: false,
+    id, experienceId: null, projectId: 'pr1', kind: 'achievement', description, impact: null, result: null, highlighted: false,
     order, tags: '[]', createdAt: t, updatedAt: t, skills: [], ...over,
   })
   const withEvidence = () => buildVault(vaultSource({
@@ -370,5 +370,85 @@ describe('capLines', () => {
     const { capLines } = await import('./format')
     expect(capLines('aaaa\nbbbb\ncccc', 10, 'narrow it')).toBe('aaaa\nbbbb\n[1 more lines omitted; narrow it]')
     expect(capLines('short', 10)).toBe('short')
+  })
+})
+
+describe('structured results', () => {
+  const t0 = new Date('2026-01-01')
+  const withResult = (result: unknown, impact: string | null) => {
+    const src = vaultSource()
+    src.experiences[0].activities = [{ id: 'r1', experienceId: 'e1', projectId: null, kind: 'achievement', description: 'Sped up asset hand-offs', impact, result, highlighted: false, order: 0, tags: '[]', createdAt: t0, updatedAt: t0, skills: [] }] as never
+    const v = buildVault(src)
+    return v.notes.get('r1') as import('./types').EvidenceNote
+  }
+  it('shows the structured result as the impact, with the figures once', () => {
+    const e = withResult({ measure: 'asset turnaround time', value: '1 hour', baseline: '3 weeks' }, 'Cut from 3 weeks to 1 hour')
+    expect(e.props.impact).toBe('asset turnaround time: 1 hour (from 3 weeks)')
+    expect(e.props.result).toMatchObject({ value: '1 hour', baseline: '3 weeks', period: null })
+    expect(e.gist).toContain('asset turnaround time: 1 hour')
+  })
+  it('keeps the free text when there is no result, and ignores an unreadable stored result', () => {
+    expect(withResult(null, 'Cut release time').props.impact).toBe('Cut release time')
+    const bad = withResult({ junk: 1 }, 'Cut release time')
+    expect(bad.props.result).toBeNull()
+    expect(bad.props.impact).toBe('Cut release time')
+  })
+})
+
+describe('the independent experience', () => {
+  const independent = () => {
+    const base = vaultSource()
+    return vaultSource({
+      experiences: [
+        ...base.experiences,
+        { ...base.experiences[0], id: 'ind', company: 'Independent projects', role: 'Independent projects', type: 'independent', startDate: d('1970-01'), endDate: null, summary: '', activities: [], skills: [] },
+      ],
+    })
+  }
+  const vault = () => buildVault(independent())
+
+  it('is a note with its type, and a normal job says employment', () => {
+    expect(vault().notes.get('ind')).toMatchObject({ type: 'experience', props: { experienceType: 'independent' } })
+    expect(vault().notes.get('e1')).toMatchObject({ props: { experienceType: 'employment' } })
+  })
+  it('is left out of the job-shaped map checks (no "add your work experience", no overlap, no thin-role gap)', () => {
+    const gaps = profileMap(vault()).gaps
+    expect(gaps.filter((g) => g.noteId === 'ind')).toEqual([])
+    expect(gaps.map((g) => g.message).join('\n')).not.toMatch(/Independent projects/)
+  })
+  it('renders as a heading, not "role at company, dates", and shows no dates in the snapshot', () => {
+    expect(renderNote(vault(), 'ind')).not.toMatch(/ at Independent|1970/)
+    expect(renderNote(vault(), 'ind')).toContain('Independent projects')
+    const exp = toProfileSnapshot(vault()).experiences.find((e) => e.type === 'independent')!
+    expect(exp.role).toBe('Independent projects')
+    expect(serializeProfileForLLM(toProfileSnapshot(vault()))).not.toMatch(/1970/)
+  })
+})
+
+describe('the independent experience: wording', () => {
+  it('has a plain title and gist, with no "at" and no dates', () => {
+    const base = vaultSource()
+    const v = buildVault(vaultSource({
+      experiences: [...base.experiences, { ...base.experiences[0], id: 'ind', company: '', role: 'Independent projects', type: 'independent', startDate: d('1970-01'), endDate: null, summary: '', activities: [], skills: [] }],
+    }))
+    const note = v.notes.get('ind')!
+    expect(note.title).toBe('Independent projects')
+    expect(note.gist).toBe('Independent projects')
+  })
+  it('is not in the LLM text as a job: its own section, no dates', () => {
+    const base = vaultSource()
+    const v = buildVault(vaultSource({
+      experiences: [...base.experiences, { ...base.experiences[0], id: 'ind', company: 'Independent projects', role: 'Independent projects', type: 'independent', startDate: d('1970-01'), endDate: null, summary: '', activities: [], skills: [] }],
+    }))
+    const text = serializeProfileForLLM(toProfileSnapshot(v))
+    expect(text.indexOf('## Experience')).toBeLessThan(text.indexOf('## Independent projects'))
+    expect(text.slice(text.indexOf('## Experience'), text.indexOf('## Independent projects'))).not.toContain('Independent projects')
+  })
+  it('does not push the map or readiness into "thin role" findings it cannot fix (checked via the overlap rule: same company twice is still a job pair only)', () => {
+    const base = vaultSource()
+    const v = buildVault(vaultSource({
+      experiences: [...base.experiences, { ...base.experiences[0], id: 'ind', company: base.experiences[0].company, role: 'Independent projects', type: 'independent', startDate: d('2021-03'), endDate: null, summary: '', activities: [], skills: [] }],
+    }))
+    expect(profileMap(v).gaps.map((g) => g.message).join('\n')).not.toMatch(/alongside|overlap/i)
   })
 })

@@ -8,7 +8,7 @@ import { extractJSON } from '@/modules/llm/extract-json'
 import { scripted, writeSelection, writeVault } from '../__fixtures__/write'
 import { buildBriefFor } from '../__fixtures__/gathered'
 import { evidenceFromVault, type CapabilityEvidence } from './evidence'
-import { codeOrder, skillsPrompt, validateGroups, writeSkills } from './skills'
+import { cleanSkills, codeOrder, nearDuplicate, skillsPrompt, validateGroups, writeSkills } from './skills'
 import { requirementText } from './prompt'
 import type { WriteContext } from './types'
 
@@ -29,13 +29,13 @@ beforeEach(() => {
 })
 
 describe('validateGroups (the output may only be a subset of the selected names)', () => {
-  const selected = ['Planning', 'Governance', 'Roadmapping', 'Budgeting'].map((n) => cap(n))
+  const selected = ['Planning', 'Governance', 'Roadmapping', 'Budgeting', 'Hiring', 'Forecasting'].map((n) => cap(n))
 
   it('drops unknown names and repeats, and maps case to the selected spelling', () => {
-    const groups = validateGroups([{ label: 'Delivery', names: ['planning', 'Invented skill', 'Governance', 'Planning'] }, { label: 'Money', names: ['BUDGETING'] }], selected)
+    const groups = validateGroups([{ label: 'Delivery', names: ['planning', 'Invented skill', 'Governance', 'Planning', 'Hiring'] }, { label: 'Money', names: ['BUDGETING', 'forecasting'] }], selected)
     expect(groups).toEqual([
-      { label: 'Delivery', names: ['Planning', 'Governance'] },
-      { label: 'Money', names: ['Budgeting', 'Roadmapping'] }, // the name the model left out is put back at the end
+      { label: 'Delivery', names: ['Planning', 'Governance', 'Hiring'] },
+      { label: 'Money', names: ['Budgeting', 'Forecasting', 'Roadmapping'] }, // the name the model left out is put back at the end
     ])
     const all = groups!.flatMap((g) => g.names)
     expect(all.every((n) => selected.some((s) => s.name === n))).toBe(true)
@@ -48,17 +48,39 @@ describe('validateGroups (the output may only be a subset of the selected names)
   })
 
   it('merges groups beyond three into the last one, and drops a label that is too long', () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
     const groups = validateGroups(
-      ['a', 'b', 'c', 'd', 'e'].map((n, i) => ({ label: i === 1 ? 'a label that is far too long to use' : `G${i}`, names: [n] })),
-      ['a', 'b', 'c', 'd', 'e'].map((n) => cap(n)),
+      [{ label: 'G0', names: ['a', 'b'] }, { label: 'a label that is far too long to use', names: ['c', 'd'] }, { label: 'G2', names: ['e', 'f'] }, { label: 'G3', names: ['g', 'h'] }],
+      names.map((n) => cap(n)),
     )
     expect(groups).toHaveLength(3)
-    expect(groups![2].names).toEqual(['c', 'd', 'e'])
+    expect(groups![2].names).toEqual(['e', 'f', 'g', 'h'])
     expect(groups![1].label).toBeNull()
   })
 
   it('gives a single group no label', () => {
-    expect(validateGroups([{ label: 'Everything', names: ['Planning'] }], selected)).toEqual([{ label: null, names: ['Planning', 'Governance', 'Roadmapping', 'Budgeting'] }])
+    expect(validateGroups([{ label: 'Everything', names: ['Planning'] }], selected)).toEqual([{ label: null, names: ['Planning', 'Governance', 'Roadmapping', 'Budgeting', 'Hiring', 'Forecasting'] }])
+  })
+
+  it('never groups a list of fewer than 6 names: 4 tools in three groups come back as one ungrouped list', () => {
+    const tools = ['Brandfolder', 'Workato', 'Jira', 'Figma'].map((n) => cap(n))
+    const groups = validateGroups([{ label: 'Asset management', names: ['Brandfolder'] }, { label: 'Automation', names: ['Workato', 'Jira'] }, { label: 'Design', names: ['Figma'] }], tools)
+    expect(groups).toEqual([{ label: null, names: ['Brandfolder', 'Workato', 'Jira', 'Figma'] }])
+  })
+
+  it('never emits a group of one name: it is merged into the previous group (the first into the next)', () => {
+    const eight = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((n) => cap(n))
+    expect(validateGroups([{ label: 'One', names: ['a', 'b', 'c', 'd', 'e'] }, { label: 'Two', names: ['f'] }, { label: 'Three', names: ['g', 'h'] }], eight)).toEqual([
+      { label: 'One', names: ['a', 'b', 'c', 'd', 'e', 'f'] },
+      { label: 'Three', names: ['g', 'h'] },
+    ])
+    expect(validateGroups([{ label: 'Solo', names: ['a'] }, { label: 'Rest', names: ['b', 'c', 'd', 'e', 'f', 'g', 'h'] }], eight)).toEqual([{ label: null, names: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] }])
+  })
+
+  it('keeps groups of 2-3 when a list has 8-10 names', () => {
+    const ten = Array.from({ length: 10 }, (_, i) => cap(`s${i}`))
+    const groups = validateGroups([{ label: 'A', names: ['s0', 's1', 's2'] }, { label: 'B', names: ['s3', 's4', 's5'] }, { label: 'C', names: ['s6', 's7', 's8', 's9'] }], ten)
+    expect(groups!.map((g) => g.names.length)).toEqual([3, 3, 4])
   })
 })
 
@@ -66,6 +88,33 @@ describe('codeOrder', () => {
   it('puts evidence-backed names first, then keeps the selection order', () => {
     expect(codeOrder([cap('Tableau', true), cap('Jira'), cap('SQL')])).toEqual([{ label: null, names: ['Jira', 'SQL', 'Tableau'] }])
     expect(codeOrder([])).toEqual([])
+  })
+})
+
+describe('skills: near-duplicates, competency and tool overlap, relevance order', () => {
+  it('merges near-duplicate skills, keeping the evidence-backed and more specific one, and says so', () => {
+    expect(nearDuplicate('Strategic communications', 'Communications Strategy')).toBe(true)
+    expect(nearDuplicate('Communications', 'Strategic communications')).toBe(true)
+    expect(nearDuplicate('Roadmapping', 'Budgeting')).toBe(false)
+    const r = cleanSkills([cap('Strategic communications', true), cap('Communications Strategy'), cap('Roadmapping')], { competencies: [], tools: [] })
+    expect(r.skills.map((s) => s.name)).toEqual(['Communications Strategy', 'Roadmapping'])
+    expect(r.notes).toEqual(['Merged duplicate skills Strategic communications + Communications Strategy.'])
+  })
+  it('drops a skill that is just a competency label or a tool name', () => {
+    const r = cleanSkills([cap('Change management'), cap('Jira'), cap('Roadmapping')], { competencies: ['Change management'], tools: ['Jira'] })
+    expect(r.skills.map((s) => s.name)).toEqual(['Roadmapping'])
+    expect(r.notes).toHaveLength(2)
+  })
+  it('orders by relevance to the brief and job terms first, then evidence-backed', () => {
+    expect(codeOrder([cap('Budgeting'), cap('Roadmapping', true), cap('Delivery planning')], 'Delivery roadmapping').flatMap((g) => g.names)).toEqual(['Delivery planning', 'Roadmapping', 'Budgeting'])
+  })
+  it('8 skills render as ONE plain list with no model call (two groups of 2 and 6 were a real run)', async () => {
+    const eight = ['Automation', 'Integration design', 'Campaign planning', 'Media relations', 'Budgeting', 'Roadmapping', 'Event planning', 'Vendor negotiation'].map((n) => cap(n))
+    const r = await writeSkills(ctx({ evidence: { ...evidence, skills: eight, tools: [] } }), instructions)
+    expect(mockJSON).not.toHaveBeenCalled()
+    expect(r.skills).toHaveLength(1)
+    expect(r.skills[0].label).toBeNull()
+    expect(r.skills[0].names).toHaveLength(8)
   })
 })
 
@@ -81,8 +130,8 @@ describe('writeSkills', () => {
     const r = await writeSkills(ctx(), instructions)
     expect(s.calls).toHaveLength(1)
     expect(s.calls[0].opts).toMatchObject({ role: 'fast', feature: 'cv-gen-write-skills', attribution: { jobApplicationId: 'job-1', runId: 'run-1' } })
-    expect(r.skillsMarkdown).toBe('**Delivery**\n\n:::skills\n- Release management\n- Roadmapping\n- Dependency mapping\n:::\n\n**Governance**\n\n:::skills\n- Stakeholder management\n- Risk management\n- Budgeting\n:::')
-    expect(r.toolsMarkdown).toBe(':::inline-list\n- Tableau\n- Jira\n:::') // the claimed tool is allowed in the Tools list
+    expect(r.skillsMarkdown).toBe('**Delivery**\n\n:::skills\n- Release management\n- Roadmapping\n- Dependency mapping\n:::\n\n**Governance**\n\n:::skills\n- Stakeholder management\n- Risk management\n- Budgeting\n- Vendor negotiation\n- Capacity planning\n- Incident response\n- Process design\n:::')
+    expect(r.toolsMarkdown).toBe(':::inline-list\n- Jira\n- Tableau\n:::') // under 6 tools: one list ordered by code, evidence-backed first; a claimed tool is still allowed
     expect(r.model).toBe('claude-sonnet-5-5')
   })
 

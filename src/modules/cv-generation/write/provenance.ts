@@ -11,8 +11,9 @@
  */
 
 import type { BulletProvenance, BulletSource } from '../schema'
-import { figuresIn } from './checks'
-import type { EmployerEvidence } from './evidence'
+import { figuresIn, type FigureName } from './checks'
+import { activityEvidenceText, type EmployerEvidence } from './evidence'
+import { isThin } from './thin'
 import { plainLine } from './plain'
 
 /** Longest snippet stored per source. */
@@ -26,6 +27,7 @@ export type EvidenceRef = {
   /** The text the writer saw (activity text and impact; project name and text): what a figure is checked against. */
   text: string
   snippet: string
+  project?: { id: string; name: string }
 }
 
 const EMAIL = /[^\s@<>()]+@[^\s@<>()]+\.[^\s@<>()]+/g
@@ -44,14 +46,16 @@ export function evidenceRefs(emp: Pick<EmployerEvidence, 'activities' | 'project
       label: `E${i + 1}`,
       id: a.id,
       kind: 'activity',
-      text: [a.text, a.impact ?? ''].filter(Boolean).join('\n'),
-      snippet: snippetOf(a.text),
+      text: activityEvidenceText(a),
+      ...(a.fromProject ? { project: a.fromProject } : {}),
+      snippet: snippetOf(a.fromProject ? `${a.fromProject.name}: ${a.text}` : a.text),
     })),
     ...emp.projects.map((p, i): EvidenceRef => ({
       label: `P${i + 1}`,
       id: p.id,
       kind: 'project',
       text: `${p.name}\n${p.text}`,
+      ...(!isThin(p) ? { project: { id: p.id, name: p.name } } : {}),
       snippet: snippetOf(`${p.name}: ${p.text}`),
     })),
   ]
@@ -91,7 +95,7 @@ export const toProvenance = (text: string, sources: readonly EvidenceRef[]): Bul
  * both) is allowed and never flagged. Informational: no retry, and it is never
  * a "worth a quick check" note.
  */
-export function mixedSourceNote(bullet: string, sources: readonly EvidenceRef[], names: readonly string[] = []): string | null {
+export function mixedSourceNote(bullet: string, sources: readonly EvidenceRef[], names: readonly FigureName[] = []): string | null {
   if (sources.length < 2) return null
   const wanted = new Set(figuresIn(bullet, { names }).map((f) => f.key))
   if (wanted.size === 0) return null

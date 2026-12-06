@@ -11,15 +11,17 @@ import { evidenceFromVault, type EmployerEvidence } from './evidence'
 import { CutOffError } from '../call'
 import { experienceTokenCaps, PROJECT_EVIDENCE_MAX_CHARS } from './limits'
 import { llmReply } from '../__fixtures__/write'
-import { analyseExperience as analyse, experiencePrompt, fallbackExperience, writeExperience, ExperienceOutputSchema, EXPERIENCE_OUTPUT_FORMAT as EXPERIENCE_OUTPUT_FORMAT_FOR_TEST } from './experience'
+import { analyseExperience as analyse, experiencePrompt, fallbackExperience, isGenericSummary, writeExperience, ExperienceOutputSchema, EXPERIENCE_OUTPUT_FORMAT as EXPERIENCE_OUTPUT_FORMAT_FOR_TEST } from './experience'
 import { requirementText } from './prompt'
 import type { WriteContext } from './types'
+import { leads } from '../__fixtures__/candidates'
+import { atomRow } from '../__fixtures__/projects'
 
 const mockJSON = vi.mocked(completeJSON)
 
 /** Most tests are about the text of bullets: a plain string gets a valid source (E1, and P1 when the employer has a project; unknown labels are dropped). */
 type LooseOut = { summary: string; bullets: Array<string | { text: string; sources?: string[] }> }
-const sourced = (o: LooseOut) => ({ ...o, bullets: o.bullets.map((b) => (typeof b === 'string' ? { text: b, sources: ['E1', 'P1'] } : { text: b.text, sources: b.sources ?? [] })) })
+const sourced = (o: LooseOut) => ({ ...o, bullets: o.bullets.map((b) => (typeof b === 'string' ? { text: b, sources: ['E1', 'E2', 'E3', 'E4'] } : { text: b.text, sources: b.sources ?? [] })) })
 const analyseExperience = (out: LooseOut, ...rest: Parameters<typeof analyse> extends [unknown, ...infer R] ? R : never) => analyse(sourced(out), ...rest)
 const vault = writeVault()
 const evidence = evidenceFromVault(vault, writeSelection(vault))
@@ -109,22 +111,22 @@ describe('writeExperience', () => {
     expect(r.checkNotes).toEqual([expect.stringMatching(/Unity: "45%" could not be matched to the profile text/)])
   })
 
-  describe('word caps are trimmed in code, never retried (a retry doubles the call cost)', () => {
+  describe('length targets do not trigger a retry', () => {
     const clause = 'Cut platform release time by 40% across 8 teams, saving 2 weeks per release'
     const tail = Array.from({ length: 22 }, (_, i) => `extra${i}`).join(' ')
     const long = { summary: good.summary, bullets: [`${clause}, ${tail}.`, good.bullets[1]] }
 
-    it('an over-long bullet is shortened at a clause boundary, with ONE call and a log note', async () => {
+    it('a bullet with a removable-looking clause is kept in full with one call', async () => {
       const { s, result } = run([long])
       const r = await result
       expect(s.calls).toHaveLength(1)
       expect(r.retries).toBe(0)
-      expect(r.bullets[0]).toBe(`${clause}.`)
-      expect(r.notes.join(' ')).toMatch(/Shortened bullet 1 from \d+ to 14 words at a clause boundary \(limit 25\); no retry was made/)
-      expect(r.provenance[0].text).toBe(`${clause}.`)
+      expect(r.bullets[0]).toBe(long.bullets[0])
+      expect(r.notes.join(' ')).toMatch(/Bullet 1 is \d+ words, over the 25-word target. Kept the full text/)
+      expect(r.provenance[0].text).toBe(long.bullets[0])
     })
 
-    it('an over-long summary is shortened the same way', async () => {
+    it('an over-long summary is still shortened at a clause boundary', async () => {
       const head = 'Ran release and planning for the platform org across every studio and region, from roadmap through launch, for the whole portfolio'
       const { s, result } = run([{ summary: `${head}, ${tail}.`, bullets: good.bullets }])
       const r = await result
@@ -139,7 +141,7 @@ describe('writeExperience', () => {
       const r = await result
       expect(s.calls).toHaveLength(1)
       expect(r.bullets[0].split(' ')).toHaveLength(30)
-      expect(r.notes.join(' ')).toMatch(/Bullet 1 is 30 words, over the limit of 25; kept as written because shortening it would cut its meaning \(no retry was made\)/)
+      expect(r.notes.join(' ')).toMatch(/Bullet 1 is 30 words, over the 25-word target. Kept the full text/)
     })
 
     it('the correctness checks still retry (a figure not in the evidence) even when a bullet is also over-long', async () => {
@@ -347,7 +349,7 @@ describe('experiencePrompt (what the model sees)', () => {
   it('carries the brief, the full evidence text and impact, and the limits, with no block syntax', () => {
     expect(prompt).toContain('The problem the role is hired to solve')
     expect(prompt).toContain('[E1] achievement: Cut platform release time by 40% across 8 teams — impact: saved 2 weeks per release')
-    expect(prompt).toMatch(/at most 3, each at most 25 words/)
+    expect(prompt).toMatch(/at most 3, aim for at most 25 words each/)
     expect(prompt).not.toContain(':::compact-list') // code builds every block
     expect(prompt).toMatch(/Plain text only/)
     expect(prompt).toContain('Delivery at scale')
@@ -370,7 +372,7 @@ describe('analyseExperience', () => {
   it('treats an empty summary and no bullets as soft problems (the run is never failed for them)', () => {
     const a = analyseExperience({ summary: '', bullets: [] }, ctx(), unity)
     expect(a.hard).toEqual([])
-    expect(a.soft).toContain('the summary is empty; write one sentence')
+    expect(a.soft).not.toContain('the summary is empty; write one sentence') // an empty summary is allowed now
     expect(a.soft).toContain('there are no bullets; write one per evidence item you use')
   })
 
@@ -434,7 +436,7 @@ describe('Phase 3b: repetition, voice, projects, retry reasons', () => {
     const prompt = (emp: EmployerEvidence) => experiencePrompt({ brief: buildBriefFor(), strategy }, emp)
     it('asks for merged outcomes, one place per figure, no pronouns, and the present tense for a current employer', () => {
       const p = prompt(unity)
-      expect(p).toMatch(/Merge items only when they state the same measured result with the same figures/)
+      expect(p).toMatch(/Merge items only when they state the same claim, including its figures when measured/)
       expect(p).toMatch(/Never repeat a figure within this entry/)
       expect(p).toMatch(/no pronouns \("I", "my", "we"\)/)
       expect(p).toMatch(/summary line and ongoing responsibilities may be in the present tense/)
@@ -473,14 +475,15 @@ describe('Phase 3b: repetition, voice, projects, retry reasons', () => {
     const pctx = ctx({ evidence: pev })
     const projectAnswer = { summary: 'Ran release and planning for the platform org.', bullets: [...good.bullets, 'Ran the Enemies Demo Campaign, reaching 14,000+ players at launch.'] }
 
-    it('shows the project in the prompt as extra evidence; a project the brief does not lead with adds no bullet (it is merged)', () => {
+    it('shows the project in the prompt as extra evidence; a substantive project the brief does not lead with gets its own bullet slot', () => {
       expect(withProject.projects.map((p) => p.name)).toEqual(['Enemies Demo Campaign'])
       const p = experiencePrompt(pctx, withProject)
       expect(p).toContain('# Projects at this employer')
       expect(p).toContain('[P1] project "Enemies Demo Campaign": Ran the demo campaign for the new title')
-      expect(p).toMatch(/Bullets: at most 3,/) // the 3 activities: a project that is not lead-with is merged, never its own
+      expect(p).toMatch(/Bullets: at most 4 /) // the 3 activities plus one own bullet for the project
+      expect(p).toMatch(/bullet of its own/)
       expect(p).not.toContain('LEAD WITH: the brief names')
-      expect(p).toMatch(/never gets a bullet of its own/)
+      expect(p).toMatch(/Never merge a project into a bullet about an unrelated activity/)
       expect(experiencePrompt(pctx, pev.employers.find((e) => e.employer.key === BLIZZARD)!)).toContain('[P1] project "Boot Camp"')
       expect(experiencePrompt(ctx(), unity)).not.toContain('# Projects')
     })
@@ -513,6 +516,8 @@ describe('Phase 3b: repetition, voice, projects, retry reasons', () => {
       const r = await result
       expect(s.calls).toHaveLength(2)
       expect(s.calls[1].prompt).toMatch(/selected projects are not reflected: "Enemies Demo Campaign"/)
+      expect(s.calls[1].prompt).toMatch(/give each its own bullet/)
+      expect(s.calls[1].prompt).not.toMatch(/merge each into a bullet/)
       expect(r.retryReasons).toEqual(['project Enemies Demo Campaign not reflected'])
       expect(r.notes.join(' ')).toMatch(/not reflected.*Enemies Demo Campaign/)
     })
@@ -533,7 +538,7 @@ describe('thin lead-with project (title only): nothing is invented from the brie
   const build = (text: string) => {
     const v = thinVault(text)
     const ev = evidenceFromVault(v, writeSelection(v, { projects: [{ id: 'pa', reason: '' }] }))
-    const brief = buildBriefFor({ leadWith: [FRAMING], emphasise: [] })
+    const brief = buildBriefFor({ leadWith: leads([FRAMING]), emphasise: [] })
     return { ev, brief, emp: ev.employers.find((e) => e.employer.key === UNITY)!, c: ctx({ evidence: ev, brief }) }
   }
   const invented = `${NAME}: set the timing and positioning narrative, and tracked the first-day result.`
@@ -581,6 +586,36 @@ describe('thin lead-with project (title only): nothing is invented from the brie
   })
 })
 
+describe('filler bullet that repeats the summary', () => {
+  it('keeps the bullet and removes the repeated sentence from the summary, with a note and no retry', async () => {
+    const summary = 'Directed international PR strategy across EMEA, Americas and APAC. Part of a 12-person comms team.'
+    const { s, result } = run([{ summary, bullets: ['Directed international PR strategy across EMEA, Americas & APAC', ...good.bullets.slice(0, 2)] }])
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.bullets).toHaveLength(3)
+    expect(r.provenance).toHaveLength(3)
+    expect(r.summary).toBe('Part of a 12-person comms team.')
+    expect(r.notes.join(' ')).toMatch(/Removed .* from the summary: a bullet already says it/)
+  })
+
+  it('removes the repeated clause of a one-sentence summary, and keeps both when nothing else is left', async () => {
+    const clause = await run([{ summary: 'Ran the platform org, directed international PR strategy across regions.', bullets: ['Directed international PR strategy across regions', good.bullets[0]] }]).result
+    expect(clause.bullets).toHaveLength(2)
+    expect(clause.summary).toBe('Ran the platform org.')
+    const both = await run([{ summary: 'Directed international PR strategy across regions.', bullets: ['Directed international PR strategy across regions', good.bullets[0]] }]).result
+    expect(both.bullets).toHaveLength(2)
+    expect(both.notes.join(' ')).toMatch(/Kept both/)
+  })
+
+  it('keeps a bullet that adds an outcome, and never drops the last bullet', async () => {
+    const summary = 'Ran release and planning for the platform org.'
+    const kept = await run([{ summary, bullets: ['Ran release planning for the platform org, cutting release time by 40%.', 'Shipped 12 titles on schedule.'] }]).result
+    expect(kept.bullets).toHaveLength(2)
+    const only = await run([{ summary, bullets: ['Ran release and planning for the platform org'] }]).result
+    expect(only.bullets).toHaveLength(1)
+  })
+})
+
 describe('Phase 3c', () => {
   const d = (ym: string) => new Date(`${ym}-01T00:00:00Z`)
   const demoText = 'Ran the demo campaign for the new title: a go-to-market and launch-timing decision, reaching 14,000+ players at launch.'
@@ -588,7 +623,7 @@ describe('Phase 3c', () => {
   const pev = evidenceFromVault(pv, writeSelection(pv, { projects: [{ id: 'pa', reason: '' }, { id: 'pb', reason: '' }] }))
   const unityP = pev.employers.find((e) => e.employer.key === UNITY)!
   const blizzardP = pev.employers.find((e) => e.employer.key === BLIZZARD)!
-  const leadBrief = buildBriefFor({ leadWith: ['The Enemies Demo Campaign: a go-to-market launch-timing decision'], emphasise: [] })
+  const leadBrief = buildBriefFor({ leadWith: leads(['The Enemies Demo Campaign: a go-to-market launch-timing decision']), emphasise: [] })
   const lctx = (over: Partial<WriteContext> = {}) => ctx({ evidence: pev, brief: leadBrief, ...over })
   const ownBullet = 'Enemies Demo Campaign: chose the launch window for the new title, reaching 14,000+ players at launch.'
   const withOwn = { summary: 'Ran release and planning for the platform org.', bullets: [good.bullets[0], good.bullets[1], good.bullets[2], ownBullet] }
@@ -633,11 +668,11 @@ describe('Phase 3c', () => {
     })
 
     it('names a selected project whose only bullet was cut, so it is never lost silently', async () => {
-      const merged = { summary: 'Ran release and planning for the platform org.', bullets: [...good.bullets, 'Ran the Enemies Demo Campaign, reaching 14,000+ players at launch.'] }
+      const merged = { summary: 'Ran release and planning for the platform org.', bullets: [...good.bullets, 'Mentored two new hires.', 'Reported delivery status to leadership every week, including the Enemies Demo Campaign reaching 14,000+ players.'] }
       const noLead = ctx({ evidence: pev })
       const { result } = run([merged, merged], unityP, noLead)
       const r = await result
-      expect(r.bullets).toHaveLength(3)
+      expect(r.bullets).toHaveLength(4)
       expect(r.notes.join(' ')).toMatch(/Selected project "Enemies Demo Campaign" is no longer on the CV: the bullet that carried it was cut/)
     })
   })
@@ -648,7 +683,7 @@ describe('Phase 3c', () => {
       expect(p).toContain('[P1] project "Enemies Demo Campaign"')
       expect(p).toContain('LEAD WITH: the brief names this project and frames it as "The Enemies Demo Campaign: a go-to-market launch-timing decision"')
       expect(p).toMatch(/Give it an own bullet/)
-      expect(p).toMatch(/Bullets: at most 4 \(the 3 evidence items plus 1 own bullet for the LEAD WITH project\)/)
+      expect(p).toMatch(/Bullets: at most 4 \(the 3 evidence items plus 1 own bullet for the project\)/)
       expect(p.slice(p.indexOf('# Hard limit'), p.indexOf('# Evidence for this employer'))).toMatch(/at most 4 bullets in total/)
       // The other project (a different employer) is not lead-with.
       expect(experiencePrompt(lctx(), blizzardP)).not.toContain('LEAD WITH: the brief names')
@@ -792,21 +827,25 @@ describe('Phase 3c', () => {
   })
 
   describe('project evidence sent to the writer is capped, the numbers check still sees all of it', () => {
-    const long = `${demoText} ${'Filler sentence about the studio and the launch plan. '.repeat(60)} Final tally 777,000 wishlists.`
+    const long = `${demoText} ${Array.from({ length: 200 }, (_, i) => `Wave ${i + 1} reached ${1000 + i * 7} players.`).join(' ')} Final tally 777,000 wishlists.`
     const lv = writeVault([projectRow('pa', 'Enemies Demo Campaign', long, { experienceId: 'e-u2' })])
     const lev = evidenceFromVault(lv, writeSelection(lv, { projects: [{ id: 'pa', reason: '' }] }))
     const emp = lev.employers.find((e) => e.employer.key === UNITY)!
 
-    it('cuts the text in the prompt to the per-project limit but keeps the full text as evidence', () => {
+    it('cuts the project text to the per-project limit: the evidence is what the writer was shown', () => {
       expect(long.length).toBeGreaterThan(PROJECT_EVIDENCE_MAX_CHARS * 2)
       const p = experiencePrompt({ brief: buildBriefFor(), strategy }, emp)
       const line = p.split('\n').find((l) => l.startsWith('[P1] project'))!
       expect(line.length).toBeLessThan(PROJECT_EVIDENCE_MAX_CHARS + 100)
       expect(line).toContain('14,000+')
       expect(line).not.toContain('777,000')
-      expect(emp.projects[0].text).toContain('777,000')
+      expect(emp.projects[0].text.length).toBeLessThanOrEqual(PROJECT_EVIDENCE_MAX_CHARS)
+      expect(emp.projects[0].text).not.toContain('777,000')
+      // A figure the writer never saw is not evidence.
       const a = analyseExperience({ summary: 'Ran release.', bullets: ['Ran the Enemies Demo Campaign to 777,000 wishlists.', good.bullets[0], good.bullets[1]] }, ctx({ evidence: lev }), emp)
-      expect(a.unsupported).toEqual([])
+      expect(a.unsupported.length).toBeGreaterThan(0)
+      const b = analyseExperience({ summary: 'Ran release.', bullets: ['Ran the Enemies Demo Campaign to 14,000+ wishlists.', good.bullets[0], good.bullets[1]] }, ctx({ evidence: lev }), emp)
+      expect(b.unsupported).toEqual([])
     })
   })
 })
@@ -821,7 +860,7 @@ describe('Phase 3d: per-bullet provenance', () => {
     expect(p).toContain('[E3] achievement: Shipped 12 titles on schedule')
     expect(p).not.toMatch(/\[ua\d\]/)
     expect(p).toMatch(/"sources" lists the labels \(\[E1\], \[P1\]\.\.\.\)/)
-    expect(p).toMatch(/Merge items only when they state the same measured result with the same figures/)
+    expect(p).toMatch(/Merge items only when they state the same claim, including its figures when measured/)
     expect(EXPERIENCE_OUTPUT_FORMAT_FOR_TEST).toContain('"sources"')
   })
 
@@ -874,7 +913,7 @@ describe('Phase 3d: per-bullet provenance', () => {
   })
 
   it('the numbers check still uses the employer’s whole evidence as the authority: a figure from another item than the cited one passes', () => {
-    const a = analyse({ summary: 'Ran releases.', bullets: [{ text: 'Shipped 12 titles on schedule.', sources: ['E1'] }] }, ctx(), unity)
+    const a = analyse({ summary: 'Ran releases.', bullets: [{ text: 'Shipped 12 titles on schedule.', sources: ['E1', 'E2', 'E3'] }] }, ctx(), unity)
     expect(a.unsupported).toEqual([])
     expect(a.soft).toEqual([])
     const bad = analyse({ summary: 'Ran releases.', bullets: [{ text: 'Shipped 13 titles on schedule.', sources: ['E3'] }] }, ctx(), unity)
@@ -928,5 +967,253 @@ describe('Phase 3d: per-bullet provenance', () => {
     const fb = fallbackExperience(unity)
     expect(fb.provenance.map((b) => b.sources.map((x) => x.id))).toEqual([['ua1'], ['ua2'], ['ua3']])
     expect(fb.provenance.map((b) => b.text)).toEqual(fb.bullets)
+  })
+})
+
+describe('paraphrase fidelity (soft checks on each bullet, against the evidence it cites)', () => {
+  const withEvidence = (text: string, impact: string | null = null): EmployerEvidence => ({ ...unity, activities: [{ ...unity.activities[0], text, impact }, ...unity.activities.slice(1)] })
+  const bulletOf = (text: string, sources = ['E1']) => ({ summary: good.summary, bullets: [{ text, sources }] })
+
+  it('flags a negation the cited evidence does not contain (voluntary became "no mandate")', () => {
+    const emp = withEvidence('Program voluntarily adopted by the client partner team, driven entirely by demonstrated value rather than mandate')
+    const a = analyse(bulletOf('Program adopted by the client partner team with no mandate to surface upsell opportunities.'), ctx(), emp)
+    expect(a.soft.join(' ')).toMatch(/bullet 1 says "no".*its evidence does not/)
+    expect(a.why).toContain('meaning drift: negation in bullet 1')
+    expect(analyse(bulletOf('Program voluntarily adopted by the client partner team, driven by demonstrated value.'), ctx(), emp).soft.join(' ')).not.toMatch(/meaning/)
+  })
+
+  it('checks a bullet against the evidence it cites, not the whole entry', () => {
+    const emp = withEvidence('Cut release time with no downtime')
+    const a = analyse({ summary: good.summary, bullets: [{ text: 'Ran planning with no handoffs.', sources: ['E2'] }] }, ctx(), emp)
+    expect(a.soft.join(' ')).toMatch(/says "no"/)
+  })
+
+  it('flags a dropped scope qualifier: "Italy\'s largest" for "the territory\'s largest"', () => {
+    const emp = withEvidence("The territory's largest single commercial order")
+    const a = analyse(bulletOf("Closed Italy's largest single commercial order."), ctx(), emp)
+    expect(a.soft.join(' ')).toMatch(/bullet 1 keeps "largest" but drops "territory"/)
+    expect(a.why).toContain('scope qualifier dropped in bullet 1')
+    expect(analyse(bulletOf("Closed the territory's largest single commercial order."), ctx(), emp).soft.join(' ')).not.toMatch(/drops/)
+  })
+
+  it('flags a figure that loses "to date"', () => {
+    const emp = withEvidence('Sign-ups reached 14,000 to date')
+    expect(analyse(bulletOf('Grew sign-ups to 14,000.'), ctx(), emp).soft.join(' ')).toMatch(/drops "to date"/)
+  })
+})
+
+describe('selected activities are bullets, not summary text', () => {
+  const WORDS = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel']
+  const acts = (n: number) => Array.from({ length: n }, (_, i) => ({ ...unity.activities[0], id: `x${i}`, text: `Led the ${WORDS[i]} programme for partner studios` }))
+  const empOf = (n: number): EmployerEvidence => ({ ...unity, activities: acts(n), projects: [] })
+  const bulletFor = (i: number, cites: string[] = [`E${i + 1}`]) => ({ text: `Delivered the ${WORDS[i]} programme to partner studios.`, sources: cites })
+  const eaten = (n: number) => ({ summary: `Led the ${WORDS[n - 1]} programme for partner studios.`, bullets: Array.from({ length: n - 1 }, (_, i) => bulletFor(i)) })
+  const full = (n: number) => ({ summary: 'Ran the partner programmes.', bullets: Array.from({ length: n }, (_, i) => bulletFor(i)) })
+
+  it.each([['Unity', 8], ['Blizzard', 3], ['2K', 2]])('%s: an activity used as the summary and given no bullet is retried once, naming it', async (_n, n) => {
+    const { s, result } = run([eaten(n), full(n)], empOf(n))
+    const r = await result
+    expect(s.calls).toHaveLength(2)
+    expect(s.calls[1].prompt).toMatch(new RegExp(`E${n}.*${WORDS[n - 1]}`, 's'))
+    expect(s.calls[1].prompt).toMatch(/no bullet/i)
+    expect(r.bullets).toHaveLength(n)
+  })
+
+  it('accepts after one retry that still leaves it uncited, and the log names the activity', async () => {
+    const { s, result } = run([eaten(3), eaten(3)], empOf(3))
+    const r = await result
+    expect(s.calls).toHaveLength(2)
+    expect(r.bullets).toHaveLength(2)
+    expect(r.notes.join(' ')).toMatch(/without a bullet[\s\S]*charlie/)
+  })
+
+  it('does not retry when the uncited activity is merged into a bullet that cites it', async () => {
+    const merged = { summary: 'Ran the partner programmes.', bullets: [bulletFor(0), bulletFor(1, ['E2', 'E3'])] }
+    const { s, result } = run([merged], empOf(3))
+    await result
+    expect(s.calls).toHaveLength(1)
+  })
+
+  it('does not retry when every allotted bullet is written', async () => {
+    const { s, result } = run([full(3)], empOf(3))
+    await result
+    expect(s.calls).toHaveLength(1)
+  })
+
+  it('the prompt says the summary never draws on the activities listed as bullet evidence', () => {
+    const p = experiencePrompt(ctx(), empOf(3))
+    expect(p).toMatch(/summary[^\n]*never[^\n]*activit/i)
+  })
+})
+
+describe('filler summaries', () => {
+  const emp = (overview: string) => ({ employer: { company: 'Megarom' }, overview }) as never
+  it('rejects a summary of generic words only, and keeps one with a figure, a proper noun or an overview word', () => {
+    const filler = 'Communications role covering how game launches and campaigns reached their audiences.'
+    expect(isGenericSummary(filler, emp(''))).toBe(true)
+    expect(isGenericSummary('Communications for 12 game launches a year.', emp(''))).toBe(false)
+    expect(isGenericSummary('Communications for Nintendo and Sony titles.', emp(''))).toBe(false)
+    expect(isGenericSummary('Communications for a Central European games publisher.', emp('A games publisher and distributor across Central Europe.'))).toBe(false)
+  })
+  it('drops a filler summary, renders no summary line and tells the owner what to add', async () => {
+    const { result } = run([{ ...good, summary: 'Communications role covering how game launches and campaigns reached their audiences.' }])
+    const r = await result
+    expect(r.summary).toBe('')
+    expect(r.notes.join('\n')).toMatch(/too little overview text for a summary: add a role overview in your profile/)
+  })
+})
+
+describe('polish 2: overview as summary evidence, project slots', () => {
+  const withOverview = { ...unity, overview: 'Runs a catalogue of 100+ titles across 10-15 markets for a global publisher.' }
+  const bulletsOnly = good.bullets
+
+  it('a summary that states figures from the role overview passes without a retry', async () => {
+    const { s, result } = run([{ summary: 'Runs a catalogue of 100+ titles across 10-15 markets.', bullets: bulletsOnly }], withOverview)
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.retryReasons).toEqual([])
+    expect(r.summary).toContain('100+')
+  })
+
+  it('a bullet that states the same figure with no activity evidence still retries', () => {
+    const a = analyseExperience({ summary: 'Runs a catalogue of 100+ titles.', bullets: ['Launched 100+ titles across 10-15 markets.', good.bullets[1], good.bullets[2]] }, ctx(), withOverview)
+    expect(a.unsupported.join(' ')).toMatch(/100/)
+    expect((a.why ?? []).join(' ')).toMatch(/figure .* not in evidence/)
+    const summaryOnly = analyseExperience({ summary: 'Runs a catalogue of 100+ titles.', bullets: good.bullets }, ctx(), withOverview)
+    expect(summaryOnly.unsupported).toEqual([])
+  })
+
+  describe('projects get their own bullet', () => {
+    const d = (ym: string) => new Date(`${ym}-01T00:00:00Z`)
+    const keynote = 'Presented the keynote at the annual conference for global audiences and partners.'
+    const pv = writeVault([projectRow('pk', 'Annual Conference Keynote', keynote, { experienceId: 'e-u2' }), projectRow('pb', 'Boot Camp', 'Ran the studio boot camp.', { startDate: d('2016-06') })])
+    const pev = evidenceFromVault(pv, writeSelection(pv, { projects: [{ id: 'pk', reason: '' }] }))
+    const emp = pev.employers.find((e) => e.employer.key === UNITY)!
+    const pctx = ctx({ evidence: pev })
+
+    it('a bullet that merges a project into an unrelated activity is a retry reason', () => {
+      const merged = { summary: 'Ran release and planning.', bullets: [{ text: 'Ran the quarterly planning cycle and delivered the Annual Conference Keynote.', sources: ['E2', 'P1'] }, good.bullets[0], good.bullets[2]] }
+      const a = analyseExperience(merged, pctx, emp)
+      expect((a.why ?? []).join(' ')).toMatch(/project merged into an unrelated bullet 1/)
+      expect(a.soft.join(' ')).toMatch(/own bullet/)
+    })
+
+    it('an own bullet citing only the project is fine, and so is a bullet whose activity shares the project\'s subject', () => {
+      const own = { summary: 'Ran release and planning.', bullets: [...good.bullets, { text: 'Presented the Annual Conference Keynote to global audiences.', sources: ['P1'] }] }
+      expect((analyseExperience(own, pctx, emp).why ?? []).join(' ')).not.toMatch(/unrelated/)
+    })
+  })
+})
+
+describe('recorded project context on experience bullets', () => {
+  const intake = 'Harbour Clinic Intake 2025'
+  const launch = 'Star Orchard Launch'
+  const workshops = 'Neighbourhood Arts Programme'
+  const triage = 'Cut referral triage from 8 days to 3 days across rural clinics'
+  const scheduling = 'Coordinated appointment scheduling across community practices'
+  const schedulingImpact = '980 appointments booked'
+  const campaign = 'Led press briefings that reached 2.4M players in the first week'
+  const standalone = 'Coordinated workshops across partner libraries, reaching 630 learners during the pilot period'
+  const pv = writeVault([
+    projectRow('clinic-intake', intake, 'Coordinated referral and appointment logistics across the rural clinic network.', {
+      experienceId: 'e-u2',
+      activities: [atomRow('triage-atom', triage), atomRow('scheduling-atom', scheduling, schedulingImpact)],
+    }),
+    projectRow('star-orchard', launch, 'Press communications for an independently developed title.', {
+      experienceId: 'e-u2', activities: [atomRow('press-atom', campaign)],
+    }),
+    projectRow('arts-programme', workshops, standalone, { experienceId: 'e-u2' }),
+  ])
+  const getEvidence = (selectStandalone = false) => {
+    const sel = writeSelection(pv, {
+      activities: ['triage-atom', 'scheduling-atom', 'press-atom'].map((id) => ({ id, reason: '' })),
+      projects: selectStandalone ? [{ id: 'arts-programme', reason: '' }] : [],
+    })
+    const ev = evidenceFromVault(pv, sel)
+    return { ev, emp: ev.employers.find((e) => e.employer.key === UNITY)! }
+  }
+  const label = (emp: EmployerEvidence, id: string) => `E${emp.activities.findIndex((a) => a.id === id) + 1}`
+  const from = (emp: EmployerEvidence, text: string, ...ids: string[]) => ({ text, sources: ids.map((id) => label(emp, id)) })
+
+  it('supplies a shared name even without the project pick and adds only missing context, keeping all claims and source IDs', async () => {
+    const { ev, emp } = getEvidence()
+    expect(emp.projects).toEqual([])
+    expect(emp.activities.map((a) => a.id)).toEqual(['triage-atom', 'scheduling-atom', 'press-atom'])
+    const c = ctx({ evidence: ev })
+    const prompt = experiencePrompt(c, emp)
+    expect(prompt).toContain(`E1, E2: ${intake}`)
+    expect(prompt).toContain(`E3: ${launch}`)
+    expect(prompt.match(new RegExp(intake, 'g'))).toHaveLength(1)
+    expect(prompt).not.toContain('clinic-intake')
+    const alreadyNamed = 'Coordinated scheduling for Harbour Clinic Intake and booked 980 appointments across community practices.'
+    const { s, result } = run([{ summary: '', bullets: [
+      from(emp, triage + '.', 'triage-atom'),
+      from(emp, alreadyNamed, 'scheduling-atom'),
+      from(emp, campaign + '.', 'press-atom'),
+    ] }], emp, c)
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.bullets).toEqual([`${triage} (${intake}).`, alreadyNamed, `${campaign} (${launch}).`])
+    expect(r.provenance.map((b) => b.sources.map((p) => p.id))).toEqual([['triage-atom'], ['scheduling-atom'], ['press-atom']])
+    expect(r.provenance[1].sources[0].snippet).toContain(intake)
+    expect(r.checks).toEqual([])
+  })
+
+  it('can add missing context to a standalone selected project without spending a naming retry', async () => {
+    const { ev, emp } = getEvidence(true)
+    const c = ctx({ evidence: ev })
+    expect(experiencePrompt(c, emp)).toContain(`[P1] project "${workshops}": ${standalone}`)
+    const { s, result } = run([{ summary: '', bullets: [
+      from(emp, triage, 'triage-atom'),
+      from(emp, scheduling, 'scheduling-atom'),
+      from(emp, campaign, 'press-atom'),
+      { text: standalone, sources: ['P1'] },
+    ] }], emp, c)
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.bullets).toHaveLength(4)
+    expect(r.bullets[3]).toBe(`${standalone} (${workshops})`)
+    expect(r.provenance[3].sources[0]).toMatchObject({ kind: 'project', id: 'arts-programme' })
+  })
+
+  it('preserves wording and IDs for mixed or partially unknown sources and for claims that leave no room for a name', async () => {
+    const { ev, emp } = getEvidence()
+    const long = 'Cut referral triage from 8 days to 3 days across rural clinics by coordinating the review process with referring practices and intake teams during rollout'
+    const mixed = 'Led press briefings and coordinated appointment scheduling.'
+    const unknown = 'Coordinated appointment scheduling across community practices.'
+    const c = ctx({ evidence: ev })
+    const { s, result } = run([{ summary: '', bullets: [
+      from(emp, long, 'triage-atom'),
+      from(emp, mixed, 'scheduling-atom', 'press-atom'),
+      { text: unknown, sources: [label(emp, 'scheduling-atom'), 'E99'] },
+    ] }], emp, c)
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.bullets).toEqual([long, mixed, unknown])
+    expect(r.provenance.map((b) => b.sources.map((p) => p.id))).toEqual([['triage-atom'], ['scheduling-atom', 'press-atom'], ['scheduling-atom']])
+    expect(r.notes.filter((n) => n.includes('mixed or unknown sources'))).toHaveLength(2)
+    expect(r.notes).toContainEqual(expect.stringContaining('Could not add the recorded project name “Harbour Clinic Intake 2025”'))
+  })
+
+  it('does not attach a second project to wording that conflicts with the citation', async () => {
+    const { ev, emp } = getEvidence()
+    const wrong = `Cut triage from 8 days to 3 days across rural clinics for ${launch}.`
+    const { s, result } = run([{ summary: '', bullets: [
+      from(emp, wrong, 'triage-atom'),
+      from(emp, scheduling, 'scheduling-atom'),
+      from(emp, campaign, 'press-atom'),
+    ] }], emp, ctx({ evidence: ev }))
+    const r = await result
+    expect(s.calls).toHaveLength(1)
+    expect(r.bullets[0]).toBe(wrong)
+    expect(r.notes).toContain(`Project attribution needs a look: the bullet names “${launch}” but cites “${intake}”.`)
+  })
+
+  it('renders a no-model employer fallback from its own text, impact and project labels', () => {
+    const { emp } = getEvidence(true)
+    const r = fallbackExperience(emp)
+    expect(r.bullets).toEqual([`${triage} (${intake})`, `${scheduling} — ${schedulingImpact} (${intake})`, `${campaign} (${launch})`])
+    expect(r.provenance.map((b) => b.sources.map((p) => p.id))).toEqual([['triage-atom'], ['scheduling-atom'], ['press-atom']])
+    expect(r.notes).toContainEqual(expect.stringContaining(`Project "${workshops}" is not on the CV`))
   })
 })

@@ -87,8 +87,6 @@ export type Job = Omit<JobApplication, "status" | "progress" | "jobFit" | "appli
   status: ApplicationStatusType
   progress: ApplicationProgressType
   applicationSource: ApplicationSourceType
-  cvDocumentId?: string | null
-  coverLetterDocumentId?: string | null
   interviewPrepSessionId?: string | null
   salaryEstimate?: SalaryEstimate | null
   /** Newest early assessment (Jev) run; absent when there is none or the feature is off for the user. */

@@ -1,3 +1,4 @@
+import { experienceTitle, isEmployment } from '@/modules/profile/experience-type'
 // The profile as a list of notes, and the URL each one lives at. Pure: built
 // from the profile already loaded, so nothing here touches the database and
 // ownership is inherent (a profile only lists its own rows).
@@ -12,13 +13,14 @@ export const noteHref = (id: string) => `${NOTE_BASE}/n/${id}`
 export const capabilitiesHref = () => `${NOTE_BASE}/records/capabilities`
 export const credentialsHref = () => `${NOTE_BASE}/records/credentials`
 
-type IndexExperience = { id: string; role: string; company: string; startDate: Date | string; endDate: Date | string | null }
+type IndexExperience = { id: string; summary?: string | null; activities?: readonly unknown[]; type?: string | null; role: string; company: string; startDate: Date | string; endDate: Date | string | null }
 type IndexProject = { id: string; name: string; experienceId: string | null }
 
 export type NoteIndex = {
   /** Newest first; each carries its projects, oldest first. */
   experiences: { id: string; title: string; role: string; company: string; period: string; projects: { id: string; name: string }[] }[]
-  /** Projects with no role, by name. */
+  independentEvidence: string[]
+  /** Personal projects, by name. */
   projects: { id: string; name: string }[]
 }
 
@@ -26,18 +28,25 @@ const year = (d: Date | string) => new Date(d).getFullYear()
 
 export function buildNoteIndex(profile: { experiences: IndexExperience[]; projects: IndexProject[] }): NoteIndex {
   const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name)
-  const experiences = [...profile.experiences]
+  const independent = profile.experiences.filter((e) => !isEmployment(e))
+  const independentIds = new Set(independent.map((e) => e.id))
+  const independentEvidence = independent.filter(e => e.activities?.length || e.summary?.trim()).map(e => e.id)
+  const experiences = profile.experiences
+    .filter((e) => isEmployment(e))
     .sort((a, b) => new Date(b.startDate).getTime() - new Date(a.startDate).getTime())
     .map((e) => ({
       id: e.id,
-      title: `${e.role}, ${e.company}`,
+      title: experienceTitle(e),
       role: e.role,
       company: e.company,
       period: `${year(e.startDate)}–${e.endDate ? year(e.endDate) : 'now'}`,
       projects: profile.projects.filter((p) => p.experienceId === e.id).map((p) => ({ id: p.id, name: p.name })),
     }))
-  const projects = profile.projects.filter((p) => !p.experienceId).map((p) => ({ id: p.id, name: p.name })).sort(byName)
-  return { experiences, projects }
+  const projects = profile.projects
+    .filter((p) => !p.experienceId || independentIds.has(p.experienceId))
+    .map((p) => ({ id: p.id, name: p.name }))
+    .sort(byName)
+  return { experiences, independentEvidence, projects }
 }
 
 export type NoteRef =
@@ -46,7 +55,7 @@ export type NoteRef =
   | { kind: 'project'; id: string; experienceId: string | null }
 
 /** What a note URL's id points at, or null when it isn't one of this profile's notes. */
-export function findNote(profile: { experiences: { id: string }[]; projects: { id: string; experienceId: string | null }[] }, id: string): NoteRef | null {
+export function findNote(profile: { experiences: { id: string; type?: string | null; activities?: readonly unknown[] }[]; projects: { id: string; experienceId: string | null }[] }, id: string): NoteRef | null {
   if (id === OVERVIEW_ID) return { kind: 'overview' }
   if (profile.experiences.some((e) => e.id === id)) return { kind: 'experience', id }
   const project = profile.projects.find((p) => p.id === id)

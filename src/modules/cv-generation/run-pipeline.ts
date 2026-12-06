@@ -24,6 +24,8 @@
  * timeout after CV_GENERATION_STALE_MS (queries.ts).
  */
 
+import { statedYears } from './write/years'
+import { jobNotes, notesOf } from '@/modules/profile-map/build'
 import { after } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/db'
@@ -31,6 +33,7 @@ import { getLLMConfigStatus } from '@/modules/llm/client'
 import { LLMError } from '@/modules/llm/errors'
 import { loadVault } from '@/modules/profile-map/load'
 import { toProfileSnapshot } from '@/modules/profile/snapshot'
+import { headerFacts } from './header-facts'
 import { assembleCv, bodyWordCount, employerOrderOf, lengthNote, recheckMarkdown } from './assemble'
 import { runBrief } from './brief'
 import type { CallUsage } from './call'
@@ -285,6 +288,7 @@ export async function runCvGenerationStages(runId: string, profileId: string, op
     const assembled = assembleCv({
       name: vault.identity.props.name,
       headline: written.headline,
+      headerFacts: headerFacts(vault, new Date()),
       sections: written.sections,
       employerOrder: employerOrderOf(selection),
       checkNotes: written.checkNotes,
@@ -320,6 +324,7 @@ export async function runCvGenerationStages(runId: string, profileId: string, op
       const outcome = await runReview(
         {
           assembled: cv, selection, brief: briefValue, strategy: g.strategy, evidence: reviewEvidence,
+          yearsOfExperience: statedYears(jobNotes(vault).map((e) => e.props.startDate), new Date()),
           validate: (markdown) => recheckMarkdown(markdown, snapshot).errors,
         },
         { profileId, jobApplicationId: jobId, runId, writingDeskDocumentId, deadline: deadline - LAND_RESERVE_MS },

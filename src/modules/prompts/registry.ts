@@ -45,14 +45,6 @@ export const PROMPT_REGISTRY: PromptDef[] = [
     group: 'cv',
   },
   {
-    key: 'cv-evidence-score',
-    label: 'CV evidence scoring',
-    description: 'Scores each profile activity 1–10 and assigns a tier (must-include / useful-context / cut).',
-    filename: 'cv-evidence-score.md',
-    group: 'cv',
-    requiredMarkers: ['== JOB INTELLIGENCE =='],
-  },
-  {
     key: 'cv-gen-brief',
     label: 'CV generation (writing desk): brief',
     description: 'Decides what the CV must achieve for the role: the hidden question, what to lead with, emphasise and play down, and a budget per section.',
@@ -95,20 +87,6 @@ export const PROMPT_REGISTRY: PromptDef[] = [
     group: 'cv',
   },
   {
-    key: 'cv-recruiter-scan',
-    label: 'CV recruiter scan',
-    description: 'Simulates a 15-second recruiter skim to check whether the CV surfaces its strongest evidence.',
-    filename: 'cv-recruiter-scan.md',
-    group: 'cv',
-  },
-  {
-    key: 'cv-ats-context',
-    label: 'CV ATS keyword context',
-    description: 'Extracts ATS-parseable terms from the job description and classifies them as supported / adjacent / absent.',
-    filename: 'cv-ats-context.md',
-    group: 'cv',
-  },
-  {
     key: 'career-vertical',
     label: 'Career vertical analysis',
     description: 'Finds the recurring hiring pattern across target roles and expresses it as a career thesis.',
@@ -127,6 +105,27 @@ export const PROMPT_REGISTRY: PromptDef[] = [
     label: 'Cover letter review',
     description: 'Reviews an existing letter against the profile and job requirements.',
     filename: 'cover-letter-review.md',
+    group: 'cover-letter',
+  },
+  {
+    key: 'cl-gen-angles',
+    label: 'Cover letter (writing desk): suggest angles',
+    description: 'Suggests distinct angles for a cover letter and a few personal questions, before anything is written. Company facts only from research or the job description.',
+    filename: 'cl-gen-angles.md',
+    group: 'cover-letter',
+  },
+  {
+    key: 'cl-gen-write',
+    label: 'Cover letter (writing desk): write',
+    description: 'Writes the letter from the chosen angle, answers, tone and length, to a best-practice structure. Code adds the header, name and contact line, and checks length, generic phrases and figures.',
+    filename: 'cl-gen-write.md',
+    group: 'cover-letter',
+  },
+  {
+    key: 'cl-gen-review',
+    label: 'Cover letter (writing desk): review',
+    description: 'A fresh recruiter read: a few exact edits (re-checked in code) and concerns for the coach.',
+    filename: 'cl-gen-review.md',
     group: 'cover-letter',
   },
   {

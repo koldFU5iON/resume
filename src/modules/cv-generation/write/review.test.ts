@@ -14,16 +14,18 @@ import { LLMError } from '@/modules/llm/errors'
 import { toProfileSnapshot } from '@/modules/profile/snapshot'
 import { assembleCv, recheckMarkdown } from '../assemble'
 import { buildBriefFor } from '../__fixtures__/gathered'
-import { BLIZZARD, UNITY, projectRow, scripted, writeSelection, writeVault } from '../__fixtures__/write'
+import { INDEPENDENT_CLAIM, INDEPENDENT_RESULT, independentProjectsFixture } from '../__fixtures__/independent-projects'
+import { BLIZZARD, UNITY, projectRow, scripted, writeSelection, writeVault, writtenSections } from '../__fixtures__/write'
 import { REVIEW_LIMITS, ReviewOutputContract, ReviewOutputSchema, type CvAssembled, type ReviewOutput } from '../schema'
 import { evidenceFromVault } from './evidence'
 import { experiencePrompt } from './experience'
 import { PROJECT_EVIDENCE_MAX_CHARS, capProjectText } from './limits'
-import { renderEmployerEntry } from './render'
+import { renderEmployerEntry, renderIndependentProject } from './render'
 import {
-  applyEdits, renderExperience, reviewDoc, reviewPrompt, runReview, splitExperience, toConcernRecords, writeBack, type ApplyContext, type ReviewPromptInput,
+  REVIEW_SUMMARY_EVIDENCE_MAX, applyEdits, renderExperience, reviewDoc, reviewPrompt, runReview, splitExperience, toConcernRecords, writeBack, type ApplyContext, type ReviewPromptInput,
 } from './review'
 import type { WrittenSection } from './types'
+import { leads } from '../__fixtures__/candidates'
 
 const mockJSON = vi.mocked(completeJSON)
 
@@ -91,6 +93,51 @@ const U = `experience:${UNITY}`
 beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(console, 'error').mockImplementation(() => {})
+})
+
+it('gives Review the independent evidence for coverage and concerns and protects it during write-back', async () => {
+  const { vault, selection } = independentProjectsFixture()
+  const evidence = evidenceFromVault(vault, selection)
+  const projects = evidence.independentProjects.flatMap((p) => {
+    const rendered = renderIndependentProject(p)
+    return rendered.markdown ? [wsec(`projects:${p.id}`, 'projects', rendered.markdown, rendered)] : []
+  })
+  const snapshot = toProfileSnapshot(vault)
+  const cv = assembleCv({ name: 'Candidate', headline: null, sections: [...writtenSections(), ...projects], employerOrder: [UNITY, BLIZZARD], checkNotes: [], snapshot })
+  if (!cv.ok) throw new Error(cv.issues.join(', '))
+  const reviewInput = input({ assembled: cv.assembled, selection, evidence })
+  const { prompt, labels } = reviewPrompt(reviewInput, reviewDoc(cv.assembled, selection, evidence))
+  const resultRef = labels.find((l) => l.id === 'workshop-atom')
+  const contextRef = labels.find((l) => l.id === 'assistant')
+  expect(resultRef).toMatchObject({ kind: 'activity', snippet: expect.stringContaining(INDEPENDENT_RESULT) })
+  expect(contextRef).toMatchObject({ kind: 'project', snippet: expect.stringContaining('Handled ~1,400 requests') })
+  expect(prompt).toContain('## projects:workshop [read-only]')
+  expect(prompt).toContain('Workshop Campaign 18')
+  expect(prompt).not.toMatch(/1970|@example|https?:|Pending extraction|Independent sentinel/)
+
+  const reply = scripted(extractJSON as never, [{
+    edits: [
+      edit('projects:workshop', 'b1', 'remove'),
+      edit('projects:assistant', undefined, 'replace', 'A rewritten project.'),
+      edit(U, 'b1', 'replace', `${INDEPENDENT_CLAIM}.`),
+      edit(U, 'b1', 'replace', 'Handled 1,400 requests.'),
+      edit('profile', undefined, 'replace', 'I run release programmes for platform teams.'),
+    ],
+    concerns: [{ kind: 'evidence_gap', title: 'Pilot scope', why: 'Scope could be clearer', question: 'Who used the pilot?', refs: [resultRef!.label, contextRef!.label] }],
+  }])
+  mockJSON.mockImplementation(reply.impl as never)
+  const out = await runReview({ ...reviewInput, validate: (md) => recheckMarkdown(md, snapshot).errors }, {
+    profileId: 'p1', jobApplicationId: 'job', runId: 'run', deadline: Date.now() + 120_000,
+  })
+  expect(out.review.applied.map((edit) => edit.sectionId)).toEqual(['profile'])
+  expect(out.review.discarded.map((d) => d.why)).toEqual([
+    expect.stringContaining('read-only'),
+    expect.stringContaining('read-only'),
+    'attributes independent project evidence to this employer',
+    expect.stringContaining("figures not in the employer's evidence"),
+  ])
+  expect(out.review.concerns[0].refs.map((r) => r.label)).toEqual([resultRef!.label, contextRef!.label])
+  expect(out.assembled.sections.filter((s) => s.kind === 'projects')).toEqual(cv.assembled.sections.filter((s) => s.kind === 'projects'))
 })
 
 describe('splitExperience / renderExperience', () => {
@@ -161,6 +208,18 @@ describe('reviewPrompt', () => {
     expect(len).toBeLessThanOrEqual('Big: '.length + PROJECT_EVIDENCE_MAX_CHARS + 1)
   })
 
+  it('lists the employer\'s selected activities that no bullet cites as labelled evidence for its summary, capped', () => {
+    const asm = assembled({ unity: UNITY_BULLETS.slice(0, 2) }) // ua3 is selected but not cited
+    const out = reviewPrompt(input({ assembled: asm }), reviewDoc(asm, selection, evidence))
+    expect(out.prompt).toMatch(/summary evidence[^\n]*\n\s+S\d+ \(activity\): \S+: Shipped 12 titles on schedule/)
+    expect(out.labels.some((l) => l.id === 'ua3')).toBe(true)
+    const many = evidenceFromVault(vault, selection)
+    const u = many.employers.find((e) => e.employer.key === UNITY)!
+    u.activities = Array.from({ length: 20 }, (_, i) => ({ ...u.activities[0], id: `x${i}`, text: `Extra ${i}`, impact: null }))
+    const capped = reviewPrompt(input({ evidence: many, assembled: asm }), reviewDoc(asm, selection, many))
+    expect(capped.prompt.match(/\(activity\): \S+: Extra/g) ?? []).toHaveLength(REVIEW_SUMMARY_EVIDENCE_MAX)
+  })
+
   it('shows an activity whole, as the writer sees it', () => {
     const long = evidenceFromVault(vault, selection)
     long.employers[0].activities[0] = { ...long.employers[0].activities[0], text: 'word '.repeat(200).trim(), impact: null }
@@ -224,6 +283,8 @@ describe('applyEdits: edits applied only after the checks', () => {
     ['a figure that the entry already states', 'Cut release time by 40%.', /repeats a figure already stated in this entry or the profile/],
   ])('discards a replace with %s, naming why', (_n, text, why) => {
     const doc = freshDoc()
+    // These two reuse figures of the first bullet's evidence, so the bullet must cite it for the check under test to be reached.
+    if (/40%/.test(text)) doc.experience.get(U)!.bullets[2].sources = [{ id: 'ua1', kind: 'activity', snippet: '' }]
     const r = applyEdits(doc, [edit(U, 'b3', 'replace', text)], actx())
     expect(r.applied).toEqual([])
     expect(r.discarded).toHaveLength(1)
@@ -243,9 +304,56 @@ describe('applyEdits: edits applied only after the checks', () => {
     expect(r.discarded[0].why).toMatch(/play-down item/)
   })
 
-  it('discards a profile edit that repeats a figure from the experience section, or uses a second figure', () => {
+  it('discards a bullet edit that adds a negation its cited evidence lacks', () => {
+    const r = applyEdits(freshDoc(), [edit(U, 'b1', 'replace', 'Cut platform release time by 40% with no handoffs across 8 teams.')], actx())
+    expect(r.applied).toEqual([])
+    expect(r.discarded[0].why).toMatch(/adds "no".*must not change the meaning/)
+  })
+
+  it('does not refuse a profile edit for dynamic pricing or proactive monitoring', () => {
+    const r = applyEdits(freshDoc(), [edit('profile', undefined, 'replace', 'I run release programmes for platform teams, from dynamic pricing to proactive monitoring.')], actx())
+    expect(r.discarded).toEqual([])
+  })
+
+  it('allows a profile edit to repeat a figure from the experience section, but not a personality claim', () => {
     const shared = applyEdits(freshDoc(), [edit('profile', undefined, 'replace', 'Cut release time by 40% for platform teams.')], actx())
-    expect(shared.discarded[0].why).toMatch(/repeats a figure the experience section already states/)
+    expect(shared.discarded).toEqual([])
+    const style = applyEdits(freshDoc(), [edit('profile', undefined, 'replace', 'I run release programmes for platform teams and I work best where roles are clear.')], actx())
+    expect(style.discarded[0].why).toMatch(/working-style or personality claim/)
+  })
+
+  it('keeps a profile edit in first person (the profile is written that way), but still refuses first person in a bullet or summary', () => {
+    const profile = applyEdits(freshDoc(), [edit('profile', undefined, 'replace', "I run release programmes for platform organisations and I've built the planning cadence for my teams.")], actx())
+    expect(profile.discarded).toEqual([])
+    expect(profile.applied).toHaveLength(1)
+    const bullet = applyEdits(freshDoc(), [edit(U, 'b2', 'replace', 'I led quarterly planning for the platform org.')], actx())
+    expect(bullet.discarded[0].why).toMatch(/not plain text \(first person\)/)
+  })
+
+  describe('the supplied years phrase (code-computed, supported)', () => {
+    const years = (text: string, yearsOfExperience: number | null = 20) =>
+      applyEdits(freshDoc(), [edit('profile', undefined, 'replace', text)], actx({ yearsOfExperience }))
+    it('applies a profile edit that keeps the supplied phrase', () => {
+      const r = years("I've spent 20+ years running release programmes for platform teams.")
+      expect(r.discarded).toEqual([])
+      expect(r.applied).toHaveLength(1)
+    })
+    it('discards an edit that changes it to another number', () => {
+      expect(years("I've spent 25+ years running release programmes for platform teams.").discarded[0].why).toMatch(/years.*"20\+ years"/)
+      expect(years("I've spent 20 years running release programmes for platform teams.").discarded[0].why).toMatch(/years/)
+    })
+    it('accepts an edit that drops it when the replacement states no years', () => {
+      expect(years('I run release programmes for platform teams.').discarded).toEqual([])
+    })
+    it('with no phrase supplied, a stated number of years is still refused', () => {
+      expect(years("I've spent 20+ years running release programmes.", null).discarded).toHaveLength(1)
+    })
+  })
+
+  it('shows the reviewer the supplied years phrase as supported evidence for the profile', () => {
+    const { prompt } = reviewPrompt(input({ yearsOfExperience: 20 }), freshDoc())
+    expect(prompt).toContain('Years of experience (computed from the profile, supported): 20+ years')
+    expect(reviewPrompt(input(), freshDoc()).prompt).not.toContain('Years of experience')
   })
 
   it('discards a replace with no new text, and a no-op replace', () => {
@@ -361,8 +469,8 @@ describe('applyEdits: the writers\' lead-with and project rules still hold after
   const pvault = writeVault([projectRow('pr1', PROJ, 'Ran the demo campaign for a new title and chose the launch timing, then tracked how the first day went against the plan.', { experienceId: 'e-u2' })])
   const pselection = writeSelection(pvault, { projects: [{ id: 'pr1', reason: '' }] })
   const pevidence = evidenceFromVault(pvault, pselection)
-  const lead = buildBriefFor({ leadWith: [`The ${PROJ}: a go-to-market launch-timing decision`] })
-  const noLead = buildBriefFor({ leadWith: [] })
+  const lead = buildBriefFor({ leadWith: leads([`The ${PROJ}: a go-to-market launch-timing decision`]) })
+  const noLead = buildBriefFor({ leadWith: leads([]) })
   const bullets = [
     { text: `${PROJ}: led the launch timing decision for the new title.`, id: 'pr1', kind: 'project' as const },
     { text: 'Ran the quarterly planning cycle for the platform org.', id: 'ua2' },
@@ -382,6 +490,17 @@ describe('applyEdits: the writers\' lead-with and project rules still hold after
     expect(gone.discarded[0].why).toMatch(/own bullet of the lead-with project/)
     const trailing = applyEdits(pdoc(), [edit(U, 'b1', 'replace', `Led the launch timing decision for the new title in the ${PROJ}.`)], pctx(lead))
     expect(trailing.discarded[0].why).toMatch(/own bullet of the lead-with project/)
+  })
+
+  it('keeps a rewrite that names the project by its distinctive words early in the bullet (no full name)', () => {
+    const r = applyEdits(pdoc(), [edit(U, 'b1', 'replace', 'Led the Enemies Demo launch timing decision for the new title.')], pctx(lead))
+    expect(r.discarded).toEqual([])
+    expect(r.applied).toHaveLength(1)
+  })
+
+  it('still discards a rewrite that no longer mentions the project at all, or only by a generic word', () => {
+    const r = applyEdits(pdoc(), [edit(U, 'b1', 'replace', 'Led the demo campaign launch timing decision for the new title.')], pctx(lead))
+    expect(r.discarded[0].why).toMatch(/own bullet of the lead-with project/)
   })
 
   it('still allows rewording that keeps the project as the bullet\'s subject', () => {
@@ -409,7 +528,7 @@ describe('applyEdits: a bullet whose only source is a thin project may be remove
   const tv = writeVault([projectRow('pr1', PROJ, `${PROJ}:`, { experienceId: 'e-u2' })])
   const tsel = writeSelection(tv, { projects: [{ id: 'pr1', reason: '' }] })
   const tev = evidenceFromVault(tv, tsel)
-  const lead = buildBriefFor({ leadWith: [`The ${PROJ}: launch and GTM decision`] })
+  const lead = buildBriefFor({ leadWith: leads([`The ${PROJ}: launch and GTM decision`]) })
   const bullets = [
     { text: `${PROJ}: set the timing and positioning narrative, and tracked the first-day result.`, id: 'pr1', kind: 'project' as const },
     { text: 'Ran the quarterly planning cycle for the platform org.', id: 'ua2' },
@@ -435,11 +554,11 @@ describe('applyEdits: summary removal, the profile paragraph and provenance (rev
     expect(r.discarded[0].why).toMatch(/summary cannot be removed/)
   })
 
-  it('counts the profile paragraph when checking a bullet edit for a repeated figure (the order of the edits does not matter)', () => {
+  it('does not count the profile paragraph when checking a bullet edit for a repeated figure (the profile may repeat a bullet figure)', () => {
     const doc = reviewDoc(assembled({ profile: 'Delivery leader behind a title for 2M players.' }), selection, evidence)
     const r = applyEdits(doc, [edit(`experience:${BLIZZARD}`, 'b1', 'replace', 'Launched a live-service title for 2M players worldwide.')], actx())
-    expect(r.applied).toEqual([])
-    expect(r.discarded[0].why).toMatch(/repeats a figure already stated in this entry or the profile: 2M/)
+    expect(r.discarded).toEqual([])
+    expect(r.applied).toHaveLength(1)
   })
 
   it('marks a replaced bullet as edited by review and keeps its sources while it still states the figures it took from them', () => {
@@ -462,10 +581,18 @@ describe('applyEdits: summary removal, the profile paragraph and provenance (rev
     expect(b).toMatchObject({ editedByReview: true, sources: [] })
   })
 
-  it('logs when a figure is in the employer\'s evidence but not in the evidence the bullet cited', () => {
+  it('rejects a bullet edit whose figure is only in evidence the bullet does not cite', () => {
     const r = applyEdits(freshDoc(), [edit(U, 'b2', 'replace', 'Ran planning that shipped 12 titles.')], actx())
+    expect(r.applied).toEqual([])
+    expect(r.discarded[0].why).toMatch(/12 is not in the evidence this bullet cited/)
+  })
+
+  it('lets a summary edit use a figure from any selected evidence of the employer, cited or not', () => {
+    const asm = assembled({ unity: UNITY_BULLETS.slice(0, 2) }) // ua3 (12 titles) is selected but cited by no bullet
+    const doc = reviewDoc(asm, selection, evidence)
+    const r = applyEdits(doc, [edit(U, 'summary', 'replace', 'Ran platform planning and shipped 12 titles.')], actx())
     expect(r.discarded).toEqual([])
-    expect(r.applied[0].note).toMatch(/12 is not in the evidence this bullet cited/)
+    expect(r.applied).toHaveLength(1)
   })
 })
 
@@ -701,5 +828,86 @@ describe('runReview', () => {
     expect(sent).not.toContain('Robin Placeholder')
     expect(sent).not.toContain('{{contact}}')
     expect(sent).not.toMatch(/[\w.-]+@[\w.-]+\.\w+/)
+  })
+})
+
+
+describe('independent project review regressions', () => {
+  it('refuses to move an independent outcome into an employer even when its description differs', () => {
+    const projects = independentProjectsFixture()
+    const ev = evidenceFromVault(projects.vault, projects.selection)
+    const claim = 'Eliminated manual reconciliation across regional offices'
+    ev.independentProjects[0].atoms[0].impact = claim
+    const doc = freshDoc()
+    const changed = applyEdits(doc, [edit(U, 'b2', 'replace', claim + '.')], actx({ evidence: ev }))
+    expect(changed.applied).toEqual([])
+    expect(changed.discarded[0].why).toContain('attributes independent project evidence to this employer')
+  })
+
+  it('looks up actual project evidence by source ID and cites duplicate evidence text only once', () => {
+    const { vault, selection } = independentProjectsFixture()
+    const ev = evidenceFromVault(vault, selection)
+    const p = ev.independentProjects[0]
+    const rendered = renderIndependentProject(p)
+    // The provenance's displayed text is deliberately different: it must never become its own evidence.
+    const display = { ...rendered, bullets: rendered.bullets.map((b, i) => i === 0 ? { ...b, text: 'DISPLAY ONLY CLAIM' } : b) }
+    const sections = [wsec(`projects:${p.id}`, 'projects', rendered.markdown, display)]
+    const cv = { ...assembled(), sections }
+    const { prompt, labels } = reviewPrompt(input({ assembled: cv, selection, evidence: ev }), reviewDoc(cv, selection, ev))
+    const label = labels.find(l => l.id === 'workshop-atom')!
+    expect(label.snippet).toContain(INDEPENDENT_RESULT)
+    expect(label.snippet).not.toContain('DISPLAY ONLY CLAIM')
+    expect(labels.some(l => l.id === 'workshop-duplicate')).toBe(false)
+    expect(prompt).toContain('DISPLAY ONLY CLAIM')
+  })
+})
+
+describe('Review keeps project-labelled activity claims with their cited projects', () => {
+  const clinic = { id: 'clinic', name: 'Harbour Clinic Intake 2025' }
+  const theatre = { id: 'theatre', name: 'Riverside Theatre Programme' }
+  const b1 = 'Cut triage from 8 days to 3 days in rural clinics (Harbour Clinic Intake 2025).'
+  const b2 = 'Revised referral forms for Harbour Clinic Intake.'
+  const b3 = 'Coordinated ticketing for Riverside Theatre Programme.'
+  const fixture = () => {
+    const ev = evidenceFromVault(vault, selection)
+    const employer = ev.employers.find((e) => e.employer.key === UNITY)!
+    for (const [i, project, text] of [
+      [0, clinic, 'Cut triage from 8 days to 3 days in rural clinics'],
+      [1, clinic, 'Revised referral forms'],
+      [2, theatre, 'Coordinated ticketing'],
+    ] as const) {
+      employer.activities[i] = { ...employer.activities[i], text, impact: null, fromProject: project }
+    }
+    const cv = assembled({ unity: [b1, b2, b3].map((text, i) => ({ text, id: employer.activities[i].id })) })
+    return { ev, cv, employer, doc: reviewDoc(cv, selection, ev) }
+  }
+
+  it('shows the recorded label alongside the complete scope and figures even when the project was never picked', () => {
+    const { ev, cv, employer, doc } = fixture()
+    expect(employer.projects).toEqual([])
+    const { labels } = reviewPrompt(input({ assembled: cv, evidence: ev }), doc)
+    expect(labels.find((l) => l.id === 'ua1')?.snippet).toContain('Recorded project “Harbour Clinic Intake 2025”: achievement: Cut triage from 8 days to 3 days in rural clinics')
+  })
+
+  it('discards detached or reattributed edits and accepts an edition-neutral edit with the original source', () => {
+    const { ev, cv, doc } = fixture()
+    const result = applyEdits(doc, [
+      edit(U, 'b1', 'replace', 'Cut triage from 8 days to 3 days in rural clinics.'),
+      edit(U, 'b2', 'replace', 'Revised referral forms for Harbour Clinic Intake at Riverside Theatre Programme.'),
+      edit(U, 'b3', 'remove'),
+      edit(U, 'b1', 'replace', 'Reduced triage from 8 days to 3 days in rural clinics for Harbour Clinic Intake.'),
+    ], actx({ evidence: ev }))
+    expect(result.discarded.map((d) => d.why)).toEqual([
+      expect.stringContaining('loses the recorded project'),
+      expect.stringContaining('without support from the cited evidence'),
+      expect.stringContaining('last bullet naming the recorded project'),
+    ])
+    expect(result.applied).toHaveLength(1)
+    const written = writeBack(cv, doc)
+    expect(written.sections.find((s) => s.id === U)?.bullets?.[0]).toMatchObject({
+      text: 'Reduced triage from 8 days to 3 days in rural clinics for Harbour Clinic Intake.',
+      sources: [{ id: 'ua1', kind: 'activity' }],
+      editedByReview: true,
+    })
   })
 })

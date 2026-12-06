@@ -9,7 +9,7 @@ import {
 import { AppProgressBar } from "./app-progress-bar"
 import { StatusDropdown } from "./status-dropdown"
 import { AppControls } from "@/components/app-item-menu"
-import { Loader2, FileText, Mail, SquareArrowOutUpRight } from "lucide-react"
+import { Loader2, SquareArrowOutUpRight } from "lucide-react"
 import { ApplicationDateBlock } from "./app-date-block"
 import { EarlyAssessment } from "./early-assessment"
 import { DeepDiveVerdictLink } from "./deep-dive-button"
@@ -30,18 +30,16 @@ type JobRowProps = {
   onToggleSelect: (id: string) => void
   onEdit: (job: Job) => void
   onArchive: (id: string) => void
-  onGenerateCV: (id: string) => void
-  onCreateCoverLetter: (id: string) => void
   hasLLMKey: boolean
   earlyEnabled: boolean
 }
 
-export function JobRow({ job, selected, busyLabel, onToggleSelect, onEdit, onArchive, onGenerateCV, onCreateCoverLetter, earlyEnabled }: JobRowProps) {
+export function JobRow({ job, selected, busyLabel, onToggleSelect, onEdit, onArchive, earlyEnabled }: JobRowProps) {
   const {
     id, jobNumber, title, company, countries, url,
     dateApplied, datePublished, lastUpdated, status, progress,
     notes, notesIncludeInFit, applicationSource,
-    salaryBand, cvDocumentId, coverLetterDocumentId,
+    salaryBand,
   } = job
   const showSourceBadge = applicationSource !== ApplicationSource.Cold
   const busy = Boolean(busyLabel)
@@ -112,26 +110,6 @@ export function JobRow({ job, selected, busyLabel, onToggleSelect, onEdit, onArc
               <SquareArrowOutUpRight size={12} />
             </a>
           )}
-          {cvDocumentId && (
-            <Link
-              href={`/dashboard/cv-builder/${cvDocumentId}`}
-              aria-label="View CV in the CV Builder (deprecating soon)"
-              title="CV Builder · Deprecating soon"
-              className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <FileText size={12} />
-            </Link>
-          )}
-          {coverLetterDocumentId && (
-            <Link
-              href={`/dashboard/cover-letters/${coverLetterDocumentId}`}
-              aria-label="View cover letter in the cover letter editor (deprecating soon)"
-              title="Cover letter editor · Deprecating soon"
-              className="shrink-0 text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <Mail size={12} />
-            </Link>
-          )}
           {showSourceBadge && (
             <Badge variant="outline" className="shrink-0 text-[10px] font-normal py-0 px-1.5 h-4">
               {APPLICATION_SOURCE_LABEL[applicationSource]}
@@ -178,12 +156,8 @@ export function JobRow({ job, selected, busyLabel, onToggleSelect, onEdit, onArc
         <JobNotes jobId={id} initialNotes={notes ?? null} initialIncludeInFit={notesIncludeInFit} />
         <AppControls
           id={id}
-          cvDocumentId={cvDocumentId}
-          coverLetterDocumentId={coverLetterDocumentId}
           onEdit={() => onEdit(job)}
           onArchive={() => onArchive(id)}
-          onGenerateCV={() => onGenerateCV(id)}
-          onCreateCoverLetter={() => onCreateCoverLetter(id)}
         />
       </div>
     </div>

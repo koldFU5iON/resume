@@ -208,8 +208,8 @@ export function briefRows(brief: CvBrief): BriefRow[] {
   const b = brief.budgets
   const rows: BriefRow[] = [
     { label: "The hidden question", text: brief.hiddenQuestion },
-    { label: "Lead with", items: brief.leadWith.map((text) => ({ text })) },
-    { label: "Emphasise", items: brief.emphasise.map((e) => ({ text: e.item, strong: true, ...(e.why.trim() ? { note: e.why } : {}) })) },
+    { label: "Lead with", items: brief.leadWith.map((l) => ({ text: l.name, ...(l.framing.trim() && l.framing.trim() !== l.name ? { note: l.framing } : {}) })) },
+    { label: "Emphasise", items: brief.emphasise.map((e) => ({ text: e.name, strong: true, ...(e.framing.trim() || e.why.trim() ? { note: [e.framing, e.why].filter((t) => t.trim() && t.trim() !== e.name).join(" — ") } : {}) })) },
     { label: "Play down (framing only; titles and employers stay)", items: brief.playDown.map((text) => ({ text })) },
     { label: "Positioning", text: brief.positioning },
     { label: "Tone", text: brief.tone },
@@ -632,3 +632,92 @@ export function runLogMarkdown({ jobTitle, company, run }: RunLogInput): string 
 }
 
 const countLabel = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
+
+// ── Discussing concerns with the coach ──────────────────────────────────────
+
+type CoachJob = { title: string; company?: string | null }
+
+const jobPhrase = (job: CoachJob) => `${job.title}${job.company ? ` at ${job.company}` : ""}`
+
+const concernBlock = (c: ConcernRow) => [
+  `- ${c.title}${c.why ? `: ${c.why}` : ""}`,
+  `  Question: ${c.question}`,
+  ...c.refs.map((r) => `  Evidence: ${r}`),
+].join("\n")
+
+const COACH_TAIL = "Please talk it through with me first. Don't change my profile; I'll make any change myself."
+
+/**
+ * The message put in the coach's input (never sent for the user) to talk one
+ * concern through. Plain, short, and clear that nothing should be written to the profile.
+ */
+export function concernCoachMessage(concern: ConcernRow, job: CoachJob): string {
+  return [`The review of the CV drafted for ${jobPhrase(job)} raised a question I'd like to talk through.`, "", concernBlock(concern), "", COACH_TAIL].join("\n")
+}
+
+/** As `concernCoachMessage`, for every concern at once. */
+export function allConcernsCoachMessage(concerns: ConcernRow[], job: CoachJob): string {
+  return [`The review of the CV drafted for ${jobPhrase(job)} raised ${concerns.length === 1 ? "a question" : `${concerns.length} questions`} I'd like to talk through.`, "", ...concerns.map(concernBlock), "", COACH_TAIL].join("\n")
+}
+
+// ── Collapsible sections on the log page ────────────────────────────────────
+
+/** Sections the user acts on: open by default once a run has finished. */
+const OPEN_WHEN_FINISHED: readonly string[] = ["concerns", "assembled"]
+
+/** Whether a section starts open. While a run is active every section starts collapsed. */
+export function defaultSectionOpen(status: CvGenerationStatus | null | undefined, id: string): boolean {
+  return !isCvGenerationActive(status) && OPEN_WHEN_FINISHED.includes(id)
+}
+
+/** A section's open state: the user's own choice wins, else the status default. */
+export function resolveSectionOpen(
+  overrides: Readonly<Record<string, boolean>>,
+  status: CvGenerationStatus | null | undefined,
+  id: string,
+): boolean {
+  return id in overrides ? overrides[id] : defaultSectionOpen(status, id)
+}
+
+/** "Expand all" / "Collapse all": an explicit choice for every section. */
+export function setAllSections(ids: readonly string[], open: boolean): Record<string, boolean> {
+  return Object.fromEntries(ids.map((id) => [id, open]))
+}
+
+/** The control offers "Collapse all" only when every section is open. */
+export function allSectionsOpen(
+  overrides: Readonly<Record<string, boolean>>,
+  status: CvGenerationStatus | null | undefined,
+  ids: readonly string[],
+): boolean {
+  return ids.length > 0 && ids.every((id) => resolveSectionOpen(overrides, status, id))
+}
+
+/** Whether a stage row has anything beyond its one-line purpose to show. */
+export function stageRowHasDetail(row: StageRow, warnings: readonly string[] = []): boolean {
+  const e = row.entry
+  if (warnings.length > 0) return true
+  if (!e) return stageMeta(row).length > 0
+  return (
+    stageMeta(row).length > 0 || retryReasonLine(e) !== null || stageNotes(e).length > 0 || e.sections.length > 0 ||
+    e.kept.length > 0 || e.dropped.length > 0 || e.flaggedClaims.length > 0
+  )
+}
+
+/** Every collapsible section on the page, in order (the ids "Expand all" acts on). */
+export function logSectionIds(p: {
+  rows: StageRow[]
+  hasConcerns: boolean
+  hasAssembled: boolean
+  hasBrief: boolean
+  hasSelection: boolean
+  assembleWarnings?: readonly string[]
+}): string[] {
+  const ids: string[] = []
+  if (p.hasConcerns) ids.push("concerns")
+  if (p.hasAssembled) ids.push("assembled")
+  if (p.hasBrief) ids.push("brief")
+  if (p.hasSelection) ids.push("selection")
+  for (const r of p.rows) if (stageRowHasDetail(r, r.stage === "assemble" ? p.assembleWarnings : [])) ids.push(`stage:${r.stage}`)
+  return ids
+}

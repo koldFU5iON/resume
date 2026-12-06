@@ -77,10 +77,11 @@ describe('renderCertifications', () => {
   describe('weak certifications (no issuer, no date)', () => {
     const weak = (name: string, rank: number) => cert({ name, issueDate: null, expiryDate: null, issuer: null, rank })
 
-    it('skips one that Select did not rank first, with a log note', () => {
+    it('always skips one that Select did not rank first, with a log note, whatever else the section holds', () => {
       const r = renderCertifications([cert({ rank: 0 }), weak('React Front-End Course', 1)], now)
       expect(r.markdown).toBe('- **PMP** — PMI (2018)')
-      expect(r.notes).toEqual(['"React Front-End Course" has no issuer and no date, and Select did not rank it first, so it was left out.'])
+      expect(r.notes).toEqual(['"React Front-End Course" has no issuer and no date, so it was left out.'])
+      expect(renderCertifications([weak('Weak A', 2), weak('Weak B', 3)], now).markdown).toBe('')
     })
 
     it('keeps one that Select ranked first', () => {

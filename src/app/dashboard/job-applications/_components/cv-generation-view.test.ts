@@ -4,6 +4,8 @@ import {
   CHECK_NOTE_PREFIX, parseAssembled,
 } from "@/modules/cv-generation/schema"
 import {
+  allConcernsCoachMessage,
+  concernCoachMessage,
   PREVIEW_DETAIL,
   PREVIEW_NOTICE,
   assembledSummary,
@@ -38,6 +40,7 @@ import {
   provenanceBySection,
   sourceLine,
 } from "./cv-generation-view"
+import { leads, em } from '../../../../modules/cv-generation/__fixtures__/candidates'
 
 const entry = (over: Partial<StageLogEntry> & Pick<StageLogEntry, "stage">): StageLogEntry => StageLogEntrySchema.parse(over)
 const run = (status: CvGenerationStatus, log: StageLogEntry[] = [], stageTimings = {}) => ({ status, log, stageTimings })
@@ -208,8 +211,8 @@ describe("startResponseMessage", () => {
 
 describe("briefRows", () => {
   const brief = CvBriefSchema.parse({
-    hiddenQuestion: "Can they ship a migration?", leadWith: ["Migration delivery"],
-    emphasise: [{ item: "Release management", why: "core of the role" }], playDown: [],
+    hiddenQuestion: "Can they ship a migration?", leadWith: leads(["Migration delivery"]),
+    emphasise: [em("Release management", "core of the role")], playDown: [],
     positioning: "A delivery lead.", tone: "plain",
     budgets: { experiences: 3, skills: 8, tools: 6, competencies: 4, certifications: 2, education: 2, projects: 1 },
   })
@@ -223,7 +226,7 @@ describe("briefRows", () => {
     expect(rows[2].items).toEqual([{ text: "Release management", strong: true, note: "core of the role" }])
     expect(rows[1].items?.some((i) => i.strong)).toBe(false)
     expect(JSON.stringify(rows[2].items)).not.toContain("Release management: core")
-    expect(rows[5].text).toBe("Employers with bullets 3 · skills 8 · tools 6 · competencies 4 · certifications 2 · education 2 · projects 1")
+    expect(rows[5].text).toBe("Employers with bullets 4 · skills 8 · tools 6 · competencies 4 · certifications 2 · education 2 · projects 1")
   })
 })
 
@@ -429,8 +432,8 @@ describe("retryReasonLine (why a stage or section retried)", () => {
 
 describe("runLogMarkdown (the Copy log text)", () => {
   const brief = CvBriefSchema.parse({
-    hiddenQuestion: "Can they ship a migration?", leadWith: ["The Enemies Demo Campaign"],
-    emphasise: [{ item: "Release management", why: "core of the role" }], playDown: ["Build detail"],
+    hiddenQuestion: "Can they ship a migration?", leadWith: leads(["The Enemies Demo Campaign"]),
+    emphasise: [em("Release management", "core of the role")], playDown: ["Build detail"],
     positioning: "A delivery lead.", tone: "plain",
     budgets: { experiences: 2, skills: 8, tools: 6, competencies: 4, certifications: 2, education: 2, projects: 1 },
   })
@@ -724,5 +727,64 @@ describe("bullets the review reworded (review fix 7)", () => {
     expect(bulletSourceLines({ sources: [], editedByReview: true })).toEqual([EDITED_BY_REVIEW])
     expect(bulletSourceLines({ sources: [] })).toEqual(["from: no source cited"])
     expect(bulletSourceLines({ sources: [src] })).toEqual(["from: Cut asset collection from 4 weeks to 1 week (activity)"])
+  })
+})
+
+describe("coach messages for concerns (prefilled, never sent)", () => {
+  const c = { kind: "metric_conflict", badge: "Conflicting figures", title: "Two figures", why: "They differ.", question: "Which is right?", refs: ["4 weeks to 1 week"] }
+  const d = { kind: "weak_proof", badge: "Thin proof", title: "Thin proof", why: "", question: "What was the result?", refs: [] }
+
+  it("names the job, the concern, its question and evidence", () => {
+    const m = concernCoachMessage(c, { title: "Senior PMM", company: "Canonical" })
+    for (const t of ["Senior PMM at Canonical", "Two figures", "They differ.", "Which is right?", "4 weeks to 1 week"]) expect(m).toContain(t)
+  })
+
+  it("asks the coach not to change the profile", () => {
+    expect(concernCoachMessage(c, { title: "PMM" })).toMatch(/Don't change my profile/)
+    expect(concernCoachMessage(c, { title: "PMM" })).not.toContain(" at null")
+  })
+
+  it("covers every concern for 'discuss all'", () => {
+    const m = allConcernsCoachMessage([c, d], { title: "PMM" })
+    expect(m).toContain("2 questions")
+    expect(m).toContain("Two figures")
+    expect(m).toContain("What was the result?")
+  })
+})
+
+describe("collapsible log sections", () => {
+  it("collapses every section while a run is active", async () => {
+    const v = await import("./cv-generation-view")
+    for (const s of ["queued", "briefing", "selecting", "writing", "reviewing"] as const) {
+      for (const id of ["concerns", "assembled", "brief", "stage:write"]) expect(v.defaultSectionOpen(s, id), `${s}/${id}`).toBe(false)
+    }
+  })
+
+  it("opens Concerns and Assembled CV on a finished run, and nothing else", async () => {
+    const v = await import("./cv-generation-view")
+    for (const s of ["complete", "failed"] as const) {
+      expect(v.defaultSectionOpen(s, "concerns")).toBe(true)
+      expect(v.defaultSectionOpen(s, "assembled")).toBe(true)
+      expect(v.defaultSectionOpen(s, "brief")).toBe(false)
+      expect(v.defaultSectionOpen(s, "stage:select")).toBe(false)
+    }
+  })
+
+  it("keeps a manual choice over the status default, including when the run finishes", async () => {
+    const v = await import("./cv-generation-view")
+    expect(v.resolveSectionOpen({ brief: true }, "writing", "brief")).toBe(true)
+    expect(v.resolveSectionOpen({ brief: true }, "complete", "brief")).toBe(true)
+    expect(v.resolveSectionOpen({ concerns: false }, "complete", "concerns")).toBe(false)
+    expect(v.resolveSectionOpen({}, "complete", "concerns")).toBe(true)
+  })
+
+  it("expand all / collapse all set every id, and the toggle label follows", async () => {
+    const v = await import("./cv-generation-view")
+    const ids = ["concerns", "brief"]
+    expect(v.setAllSections(ids, true)).toEqual({ concerns: true, brief: true })
+    expect(v.setAllSections(ids, false)).toEqual({ concerns: false, brief: false })
+    expect(v.allSectionsOpen({}, "complete", ids)).toBe(false)
+    expect(v.allSectionsOpen(v.setAllSections(ids, true), "writing", ids)).toBe(true)
+    expect(v.allSectionsOpen({}, "complete", [])).toBe(false)
   })
 })

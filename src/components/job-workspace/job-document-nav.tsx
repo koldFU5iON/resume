@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
-import { ClipboardList, FileText, Mail, MessageSquare, NotebookPen, Plus, type LucideIcon } from "lucide-react"
+import { ClipboardList, MessageSquare, NotebookPen, Plus, type LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -11,6 +11,7 @@ import type { JobWorkspace } from "@/modules/jobs/queries"
 import {
   activeJobDocument,
   canAddWritingDeskDocument,
+  isJobCoverLetterGenerationPath,
   isJobCvGenerationPath,
   isJobDeepDivePath,
   jobDocumentCreateLinks,
@@ -27,8 +28,6 @@ import { NewDocumentDialog } from "./new-document-dialog"
 const DOCUMENT_ICON: Record<JobDocumentKind, LucideIcon> = {
   description: ClipboardList,
   "writing-desk": NotebookPen,
-  cv: FileText,
-  "cover-letter": Mail,
   "interview-prep": MessageSquare,
 }
 
@@ -53,8 +52,8 @@ export function JobDocumentNav({ workspace }: { workspace: JobWorkspace }) {
   const links = jobDocumentLinks(assets)
   const legacyCreateLinks = jobDocumentCreateLinks(assets)
   const active = activeJobDocument(pathname, links)
-    ?? (isJobDeepDivePath(pathname, workspace.jobId) ? "deep-dive" : isJobCvGenerationPath(pathname, workspace.jobId) ? "cv-generation" : null)
-  const entries: SwitcherEntry[] = [...links, ...jobExtraDestinations(workspace.jobId, workspace.hasCvGeneration)]
+    ?? (isJobDeepDivePath(pathname, workspace.jobId) ? "deep-dive" : isJobCvGenerationPath(pathname, workspace.jobId) ? "cv-generation" : isJobCoverLetterGenerationPath(pathname, workspace.jobId) ? "cover-letter-generation" : null)
+  const entries: SwitcherEntry[] = [...links, ...jobExtraDestinations(workspace.jobId)]
   const canAdd = canAddWritingDeskDocument(assets)
 
   // A document opened before this (client-cached) layout knew about it: the
@@ -144,6 +143,7 @@ export function JobDocumentNav({ workspace }: { workspace: JobWorkspace }) {
         <NewDocumentDialog
           jobId={workspace.jobId}
           existingNames={assets.writingDesks.map((desk) => desk.name)}
+          hasCvGeneration={workspace.hasCvGeneration}
           open
           onOpenChange={setCreating}
         />
