@@ -11,12 +11,13 @@ Thanks for your interest in contributing. This is a small open source project â€
 ## Getting started
 
 ```bash
-git clone https://github.com/koldFU5iON/currnt.git
-cd currnt
+git clone https://github.com/koldFU5iON/resume.git
+cd resume
 npm install
-cp .env.example .env.local   # fill in the required values
+cp .env.example .env.local   # set BETTER_AUTH_SECRET at minimum
 docker compose up -d
-npm run db:reset
+npx prisma migrate deploy
+npm run db:seed
 npm run dev
 ```
 
