@@ -7,6 +7,7 @@ import { normalizeSections } from '@/modules/interview-prep/schema'
 import { getDeepDiveForCoach } from '@/modules/deep-dive/coach'
 import { getDeepDiveSummary } from '@/modules/deep-dive/queries'
 import { getLatestAssessment } from '@/modules/job-assessment/queries'
+import { PATCHABLE_PROFILE_FIELDS } from '@/modules/profile/schema'
 
 type OwnershipTable =
   | 'cVDocument'
@@ -298,10 +299,11 @@ export function createChatTools(profileId: string) {
     // values that originated from the LLM.
     propose_profile_update: tool({
       description:
-        "Propose an update to a field on the user's profile. The user must confirm before it is applied.",
+        "Propose an update to one of the user's profile contact fields, headline or summary. The user must confirm before it is applied. " +
+        'It cannot edit experience, project or evidence notes: never propose those. Tell the user to edit them on the Profile page instead.',
       inputSchema: zodSchema(
         z.object({
-          field: z.string().describe('The profile field to update (e.g. "headline")'),
+          field: z.enum(PATCHABLE_PROFILE_FIELDS).describe('The profile field to update'),
           currentValue: z.string().describe('The current value'),
           proposedValue: z.string().describe('The proposed new value'),
           rationale: z.string().describe('Why this change improves the profile'),

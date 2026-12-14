@@ -64,3 +64,16 @@ describe('retired CV edit tools (#469)', () => {
     expect(tools).not.toHaveProperty('propose_cv_section_create')
   })
 })
+
+describe('propose_profile_update', () => {
+  it('only accepts the profile fields patchProfileField can save', async () => {
+    const { createChatTools } = await import('./tools')
+    const tools = createChatTools('profile-1')
+    const schema = tools.propose_profile_update.inputSchema as { validate?: (v: unknown) => unknown }
+    const base = { currentValue: 'a', proposedValue: 'b', rationale: 'c' }
+    const check = async (field: string) => ((await schema.validate!({ ...base, field })) as { success: boolean }).success
+    expect(await check('headline')).toBe(true)
+    expect(await check('summary')).toBe(true)
+    expect(await check('projectNotes')).toBe(false)
+  })
+})

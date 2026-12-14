@@ -38,6 +38,39 @@ class MarkdownPreview extends React.Component<
   }
 }
 
+/** Keeps a proposal card that fails to render from taking down the chat; it can still be dismissed. */
+export class ProposalBoundary extends React.Component<
+  { onDismiss: () => void; children: React.ReactNode },
+  { errored: boolean }
+> {
+  constructor(props: { onDismiss: () => void; children: React.ReactNode }) {
+    super(props)
+    this.state = { errored: false }
+  }
+
+  static getDerivedStateFromError() {
+    return { errored: true }
+  }
+
+  render() {
+    if (this.state.errored) {
+      return (
+        <div className="w-full rounded-xl border border-border bg-background p-3 text-xs text-muted-foreground shadow-sm">
+          <p className="mb-2">This proposed change couldn&apos;t be shown.</p>
+          <button
+            type="button"
+            onClick={this.props.onDismiss}
+            className="rounded-md border border-border px-2.5 py-1 text-xs hover:bg-muted"
+          >
+            Dismiss
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
 type Props = {
   toolName: string
   args: Record<string, unknown>
@@ -58,11 +91,14 @@ const TOOL_LABELS: Record<string, string> = {
 
 export function ToolConfirmationCard({ toolName, args, onAccept, onReject, writeAction }: Props) {
   const [pending, setPending] = useState(false)
-  const label = TOOL_LABELS[toolName] ?? 'Proposed change'
+  const [error, setError] = useState<string | null>(null)
+  const baseLabel = TOOL_LABELS[toolName] ?? 'Proposed change'
+  const label = toolName === 'propose_profile_update' && typeof args.field === 'string' ? `${baseLabel}: ${args.field}` : baseLabel
 
   async function handleAccept() {
     if (!writeAction) { onAccept(); return }
     setPending(true)
+    setError(null)
     try {
       const result = await writeAction()
       if (toolName === 'propose_cover_letter_update') {
@@ -91,7 +127,9 @@ export function ToolConfirmationCard({ toolName, args, onAccept, onReject, write
       }
       onAccept()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to apply change')
+      const message = err instanceof Error && err.message ? err.message : 'Failed to apply change'
+      setError(message)
+      toast.error(message)
     } finally {
       setPending(false)
     }
@@ -138,6 +176,9 @@ export function ToolConfirmationCard({ toolName, args, onAccept, onReject, write
           </div>
         ) : null
       })()}
+      {error && (
+        <p role="alert" className="mb-2 text-xs text-red-600 dark:text-red-400">{error}</p>
+      )}
       <div className="flex gap-2">
         <Button size="sm" className="h-7 gap-1 text-xs" onClick={handleAccept} disabled={pending}>
           {pending ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}

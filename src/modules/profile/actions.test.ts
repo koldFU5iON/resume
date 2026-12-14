@@ -5,6 +5,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 const prismaMock = vi.hoisted(() => ({ current: null as unknown }))
 vi.mock('@/lib/db', () => ({
   prisma: {
+    profile: { update: vi.fn(async (x) => x) },
     experience: { findFirst: vi.fn(), create: vi.fn(async () => ({ id: 'ind-new' })), deleteMany: vi.fn((x) => x) },
     project: { findFirst: vi.fn(), count: vi.fn(), create: vi.fn(async (x) => x), updateMany: vi.fn(), deleteMany: vi.fn((x) => x) },
     roleActivity: { count: vi.fn(), create: vi.fn(async (x) => x), findFirst: vi.fn(), update: vi.fn(async (x) => x), deleteMany: vi.fn(async (x) => x), updateMany: vi.fn() },
@@ -16,7 +17,8 @@ vi.mock('@/lib/db', () => ({
 }))
 
 import { prisma } from '@/lib/db'
-import { createActivity, createProject, deleteActivity, deleteExperience, deleteProject, getExperienceDeleteImpact, moveActivity, updateActivity } from './actions'
+import { createActivity, createProject, deleteActivity, deleteExperience, deleteProject, getExperienceDeleteImpact, moveActivity, patchProfileField, updateActivity } from './actions'
+import { MAX_SUMMARY_LENGTH } from './schema'
 
 const data = { kind: 'achievement', description: 'Shipped A' }
 const OWNED = { experience: { profileId: 'p1' } }
@@ -302,5 +304,36 @@ describe('createProject', () => {
     expect(vi.mocked(prisma.project.create).mock.calls.at(-1)![0].data).toMatchObject({ experienceId: 'e1' })
     vi.mocked(prisma.experience.findFirst).mockResolvedValue(null)
     await expect(createProject({ name: 'X', description: '', experienceId: 'foreign' })).rejects.toThrow('Experience not found')
+  })
+})
+
+describe('patchProfileField', () => {
+  it('refuses an unsupported field with a readable message instead of throwing', async () => {
+    const result = await patchProfileField('projects.notes', 'Some evidence')
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error).toMatch(/can't be changed from the chat.*Profile page/)
+    expect(prisma.profile.update).not.toHaveBeenCalled()
+  })
+
+  it('returns the validation message for a blank name', async () => {
+    await expect(patchProfileField('name', '   ')).resolves.toEqual({ ok: false, error: 'Name is required' })
+    expect(prisma.profile.update).not.toHaveBeenCalled()
+  })
+
+  it('returns the validation message for a summary that is too long', async () => {
+    await expect(patchProfileField('summary', 'x'.repeat(MAX_SUMMARY_LENGTH + 1))).resolves.toEqual({
+      ok: false,
+      error: `Summary must be ${MAX_SUMMARY_LENGTH} characters or fewer`,
+    })
+  })
+
+  it('saves a supported field', async () => {
+    await expect(patchProfileField('headline', ' GTM Strategy & Ops leader ')).resolves.toEqual({ ok: true })
+    expect(prisma.profile.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { headline: 'GTM Strategy & Ops leader' } })
+  })
+
+  it('still throws unexpected errors', async () => {
+    vi.mocked(prisma.profile.update).mockRejectedValueOnce(new Error('db down'))
+    await expect(patchProfileField('headline', 'x')).rejects.toThrow('db down')
   })
 })

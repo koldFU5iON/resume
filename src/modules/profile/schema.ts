@@ -8,6 +8,13 @@ import { ResultInputSchema } from './result'
 /** A professional summary is a few paragraphs; anything longer is not one. */
 export const MAX_SUMMARY_LENGTH = 5000
 
+export const CONTACT_FIELDS = ['name', 'email', 'phone', 'location', 'website', 'linkedIn', 'github', 'headline'] as const
+export type ContactField = (typeof CONTACT_FIELDS)[number]
+
+/** The profile fields the coach may propose changes to (`propose_profile_update`). */
+export const PATCHABLE_PROFILE_FIELDS = [...CONTACT_FIELDS, 'summary'] as const
+export type PatchableProfileField = (typeof PATCHABLE_PROFILE_FIELDS)[number]
+
 export const SKILL_LEVELS = ['beginner', 'intermediate', 'advanced', 'expert'] as const
 export type SkillLevel = (typeof SKILL_LEVELS)[number]
 export const DEFAULT_SKILL_LEVEL: SkillLevel = 'intermediate'

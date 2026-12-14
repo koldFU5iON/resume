@@ -11,9 +11,13 @@ import { saveExperienceProperties, saveProjectProperties, type ExperiencePropert
 import { readNote, saveExperienceNote, saveProjectNote, type NoteSaveResult } from './note-revision'
 import { mergeProjects } from './project-merge'
 import type { ResultInput } from './result'
-import { ActivityInputSchema, MAX_SUMMARY_LENGTH, SkillInputSchema } from './schema'
+import { ActivityInputSchema, MAX_SUMMARY_LENGTH, PATCHABLE_PROFILE_FIELDS, SkillInputSchema, type ContactField } from './schema'
 
-export type ContactField = 'name' | 'email' | 'phone' | 'location' | 'website' | 'linkedIn' | 'github' | 'headline'
+export type { ContactField }
+
+const SUMMARY_TOO_LONG = `Summary must be ${MAX_SUMMARY_LENGTH} characters or fewer`
+/** Validation messages from the field writers that are safe and useful to show the user. */
+const USER_FACING_ERRORS = new Set(['Name is required', SUMMARY_TOO_LONG])
 
 export async function updateContactField(field: ContactField, value: string) {
   const { profile } = await requireProfile()
@@ -30,7 +34,7 @@ export async function updateContactField(field: ContactField, value: string) {
 export async function updateProfileSummary(summary: string) {
   const { profile } = await requireProfile()
   if (summary.trim().length > MAX_SUMMARY_LENGTH) {
-    throw new Error(`Summary must be ${MAX_SUMMARY_LENGTH} characters or fewer`)
+    throw new Error(SUMMARY_TOO_LONG)
   }
   await prisma.profile.update({
     where: { id: profile.id },
@@ -39,15 +43,28 @@ export async function updateProfileSummary(summary: string) {
   revalidatePath('/dashboard/profile', 'layout')
 }
 
-const CONTACT_FIELDS: ContactField[] = ['name', 'email', 'phone', 'location', 'website', 'linkedIn', 'github', 'headline']
+export type PatchProfileFieldResult = { ok: true } | { ok: false; error: string }
 
-// Used by the AI chat assistant when applying a proposed profile field update.
-export async function patchProfileField(field: string, value: string): Promise<void> {
-  if (field === 'summary') return updateProfileSummary(value)
-  if ((CONTACT_FIELDS as string[]).includes(field)) {
-    return updateContactField(field as ContactField, value)
+/**
+ * Used by the AI chat assistant when applying a proposed profile field update.
+ * Returns refusals instead of throwing: a thrown server action error loses its message in production builds.
+ */
+export async function patchProfileField(field: string, value: string): Promise<PatchProfileFieldResult> {
+  if (!(PATCHABLE_PROFILE_FIELDS as readonly string[]).includes(field)) {
+    return {
+      ok: false,
+      error: `"${field}" can't be changed from the chat. Supported fields: ${PATCHABLE_PROFILE_FIELDS.join(', ')}. Edit project and evidence notes on the Profile page.`,
+    }
   }
-  throw new Error(`"${field}" is not an editable profile field. Supported fields: ${CONTACT_FIELDS.join(', ')}, summary.`)
+  if (typeof value !== 'string') return { ok: false, error: 'The proposed value must be text.' }
+  try {
+    if (field === 'summary') await updateProfileSummary(value)
+    else await updateContactField(field as ContactField, value)
+    return { ok: true }
+  } catch (err) {
+    if (err instanceof Error && USER_FACING_ERRORS.has(err.message)) return { ok: false, error: err.message }
+    throw err
+  }
 }
 
 // ── Activities ────────────────────────────────────────────────────────────────
