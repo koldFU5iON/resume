@@ -57,7 +57,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <MobileTopBar />
         </div>
         <AlphaBanner />
-        <div className="flex min-h-0 flex-1 flex-col overflow-auto print:overflow-visible print:h-auto">{children}</div>
+        {/* relative: absolute children (e.g. sr-only) must belong to this scroller, or they escape it and make the window scroll (#480). */}
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-auto print:static print:overflow-visible print:h-auto">{children}</div>
         <AppFooter />
       </div>
 
