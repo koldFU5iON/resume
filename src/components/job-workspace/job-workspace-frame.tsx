@@ -75,7 +75,8 @@ export function JobWorkspaceFrame({
       />
       <JobDocumentNav workspace={workspace} />
       {notice}
-      <div ref={scrollerRef} className="flex min-h-0 flex-1 flex-col overflow-auto print:block print:overflow-visible">
+      {/* relative: absolute children (e.g. sr-only) must belong to this scroller, or they escape it and make the window scroll (#480). */}
+      <div ref={scrollerRef} className="relative flex min-h-0 flex-1 flex-col overflow-auto print:static print:block print:overflow-visible">
         {children}
       </div>
     </div>
