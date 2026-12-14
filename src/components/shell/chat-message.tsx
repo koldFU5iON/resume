@@ -47,7 +47,7 @@ import { patchProfileField, createTool } from '@/modules/profile/actions'
 import { updateBlock } from '@/modules/interview-prep/actions'
 import { updateCoverLetterContent, updateCoverLetterSection } from '@/modules/cover-letters/actions'
 import { updateWritingDeskContent } from '@/modules/writing-desk/actions'
-import { ToolConfirmationCard } from './tool-confirmation-card'
+import { ProposalBoundary, ToolConfirmationCard } from './tool-confirmation-card'
 import { FeedbackSubmissionCard } from './feedback-submission-card'
 
 /** Proposal tools that were removed (#469); old conversations can still hold an unanswered one. */
@@ -55,7 +55,10 @@ const RETIRED_WRITE_TOOLS = new Set(['propose_cv_update', 'propose_cv_section_cr
 
 function buildWriteAction(toolName: string, args: Record<string, unknown>): (() => Promise<string | void>) | undefined {
   if (toolName === 'propose_profile_update') {
-    return () => patchProfileField(args.field as string, args.proposedValue as string)
+    return async () => {
+      const result = await patchProfileField(args.field as string, args.proposedValue as string)
+      if (!result.ok) throw new Error(result.error)
+    }
   }
   if (toolName === 'propose_tool_create') {
     return async () => { await createTool({ name: args.name as string, category: args.category as string | undefined }) }
@@ -242,15 +245,17 @@ export function ChatMessage({ message, onToolOutput }: ChatMessageProps) {
 
             if (state === 'input-available' && isWriteTool) {
               const toolArgs = part.input as Record<string, unknown>
+              const onReject = () => onToolOutput(part.toolCallId, toolName, { status: 'rejected' })
               return (
-                <ToolConfirmationCard
-                  key={part.toolCallId}
-                  toolName={toolName}
-                  args={toolArgs}
-                  writeAction={buildWriteAction(toolName, toolArgs)}
-                  onAccept={() => onToolOutput(part.toolCallId, toolName, { status: 'accepted' })}
-                  onReject={() => onToolOutput(part.toolCallId, toolName, { status: 'rejected' })}
-                />
+                <ProposalBoundary key={part.toolCallId} onDismiss={onReject}>
+                  <ToolConfirmationCard
+                    toolName={toolName}
+                    args={toolArgs}
+                    writeAction={buildWriteAction(toolName, toolArgs)}
+                    onAccept={() => onToolOutput(part.toolCallId, toolName, { status: 'accepted' })}
+                    onReject={onReject}
+                  />
+                </ProposalBoundary>
               )
             }
 

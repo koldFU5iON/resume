@@ -98,7 +98,7 @@ Each tool verifies ownership before returning data. For single-row fetches the c
 
 | Tool | Proposes |
 |------|---------|
-| `propose_profile_update` | A change to a profile field (`section`, `field`, `currentValue`, `proposedValue`, `rationale`) |
+| `propose_profile_update` | A change to a profile field (`field`, `currentValue`, `proposedValue`, `rationale`). `field` is one of `PATCHABLE_PROFILE_FIELDS` (contact fields, `headline`, `summary`); project, experience and evidence notes are edited on the Profile page. A refused save comes back as `{ ok: false, error }` and shows inline in the card |
 | `propose_prep_note_update` | A change to a prep note block (`sessionId`, `noteId`, `blockId`, `proposedContent`) |
 | `propose_writing_desk_update` | A full Markdown replacement of a Writing Desk document (`deskId`, `proposedContent`, `expectedRevision`) |
 
