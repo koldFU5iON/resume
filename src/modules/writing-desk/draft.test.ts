@@ -539,7 +539,7 @@ describe("acceptDraft", () => {
 
     const result = await acceptDraft(PROFILE, "desk-1", 2, 4)
 
-    expect(result).toEqual({ ok: true, value: { revision: 3 } })
+    expect(result).toEqual({ ok: true, value: { revision: 3, content: DRAFT, contactMissing: false } })
     expect(mockDeskFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: "desk-1", profileId: PROFILE } }),
     )
@@ -565,10 +565,28 @@ describe("acceptDraft", () => {
       email: "jane@example.test", phone: null, linkedIn: "linkedin.com/in/jane", github: null, website: null,
     } as never)
 
-    await expect(acceptDraft(PROFILE, "desk-1", 2, 4)).resolves.toEqual({ ok: true, value: { revision: 3 } })
+    const filled = ":::header\n# Jane Doe\njane@example.test | linkedin.com/in/jane\n:::\n"
+    await expect(acceptDraft(PROFILE, "desk-1", 2, 4)).resolves.toEqual({
+      ok: true,
+      value: { revision: 3, content: filled, contactMissing: false },
+    })
     expect(mockProfileFindUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: PROFILE } }))
     expect(mockDeskUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ content: ":::header\n# Jane Doe\njane@example.test | linkedin.com/in/jane\n:::\n" }),
+      data: expect.objectContaining({ content: filled }),
+    }))
+  })
+
+  it("removes {{contact}} and reports contactMissing when the profile has no contact details", async () => {
+    mockDeskFindFirst.mockResolvedValue(deskRow({ draftContent: ":::header\n# Jane Doe\n{{contact}}\n:::\n" }))
+    mockDeskUpdateMany.mockResolvedValue({ count: 1 } as never)
+    mockProfileFindUnique.mockResolvedValue({ email: null, phone: null, linkedIn: null, github: null, website: null } as never)
+
+    await expect(acceptDraft(PROFILE, "desk-1", 2, 4)).resolves.toEqual({
+      ok: true,
+      value: { revision: 3, content: ":::header\n# Jane Doe\n:::\n", contactMissing: true },
+    })
+    expect(mockDeskUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: ":::header\n# Jane Doe\n:::\n" }),
     }))
   })
 
@@ -585,7 +603,10 @@ describe("acceptDraft", () => {
     mockDeskFindFirst.mockResolvedValue(deskRow())
     mockDeskUpdateMany.mockResolvedValue({ count: 1 } as never)
 
-    await acceptDraft(PROFILE, "desk-1", 2, 4)
+    await expect(acceptDraft(PROFILE, "desk-1", 2, 4)).resolves.toEqual({
+      ok: true,
+      value: { revision: 3, content: DRAFT, contactMissing: false },
+    })
     expect(mockProfileFindUnique).not.toHaveBeenCalled()
   })
 

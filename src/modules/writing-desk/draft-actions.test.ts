@@ -22,6 +22,7 @@ const mockAcceptDraft = vi.mocked(acceptDraft)
 const mockDiscardDraft = vi.mocked(discardDraft)
 
 const WRITING_PAGE = "/dashboard/job-applications/view/[id]/writing/[documentId]"
+const ACCEPTED = { revision: 3, content: "# Jane Doe\njane@example.test", contactMissing: false }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -87,9 +88,9 @@ describe("saveDraftContentAction", () => {
 
 describe("acceptDraftAction", () => {
   it("accepts as the signed-in profile with both expected revisions and revalidates on success", async () => {
-    mockAcceptDraft.mockResolvedValue({ ok: true, value: { revision: 3 } })
+    mockAcceptDraft.mockResolvedValue({ ok: true, value: ACCEPTED })
 
-    await expect(acceptDraftAction("desk-1", 2, 9)).resolves.toEqual({ ok: true, value: { revision: 3 } })
+    await expect(acceptDraftAction("desk-1", 2, 9)).resolves.toEqual({ ok: true, value: ACCEPTED })
 
     expect(mockRequireProfile).toHaveBeenCalledTimes(1)
     expect(mockAcceptDraft).toHaveBeenCalledWith("profile-1", "desk-1", 2, 9)
@@ -128,7 +129,7 @@ describe("acceptDraftAction", () => {
   })
 
   it("ignores any extra argument that looks like a profile id", async () => {
-    mockAcceptDraft.mockResolvedValue({ ok: true, value: { revision: 3 } })
+    mockAcceptDraft.mockResolvedValue({ ok: true, value: ACCEPTED })
     const call = acceptDraftAction as unknown as (...args: unknown[]) => Promise<unknown>
 
     await call("desk-1", 2, 9, "profile-attacker")

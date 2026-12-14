@@ -13,6 +13,7 @@ import {
   saveDraftContentAction,
 } from "@/modules/writing-desk/draft-actions"
 import type { WritingDeskWithJob } from "@/modules/writing-desk/queries"
+import { acceptedEditorUpdate, CONTACT_MISSING_MESSAGE } from "@/modules/writing-desk/accept-update"
 import { CONTACT_PLACEHOLDER, hasContactPlaceholder } from "@/modules/profile-map/contact"
 
 type SaveState = "idle" | "saving" | "saved" | "failed" | "conflict"
@@ -207,13 +208,14 @@ function DraftReviewPanel({ desk, draft }: { desk: WritingDeskWithJob; draft: Pe
     }
     setBusy("accept")
     try {
-      const accepted = contentRef.current
       const result = await acceptDraftAction(desk.id, desk.revision, revisionRef.current)
       if (result.ok) {
+        // The server's content has {{contact}} filled in; the local draft does not.
         window.dispatchEvent(new CustomEvent("writing-desk-updated", {
-          detail: { deskId: desk.id, proposedContent: accepted, revision: result.value.revision },
+          detail: acceptedEditorUpdate(desk.id, result.value),
         }))
         toast.success("Draft accepted. It is now your live document.")
+        if (result.value.contactMissing) toast.info(CONTACT_MISSING_MESSAGE)
         router.refresh()
         return
       }

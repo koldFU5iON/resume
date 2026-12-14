@@ -19,7 +19,7 @@
 
 import { prisma } from "@/lib/db"
 import { buildProfileSnapshot } from "@/modules/profile/snapshot"
-import { fillContactPlaceholder, hasContactPlaceholder } from "@/modules/profile-map/contact"
+import { contactLine, fillContactPlaceholder, hasContactPlaceholder } from "@/modules/profile-map/contact"
 import type { Contact } from "@/modules/profile-map/types"
 import { findOwnedJob, lockJobDocuments } from "./documents"
 import { checkFacts, type FactWarning } from "./fact-check"
@@ -380,12 +380,15 @@ export async function saveDraftContent(
   return fail("conflict", { draft: { content: desk.draftContent, draftRevision: desk.draftRevision } })
 }
 
+/** What acceptDraft saved: the live content, and whether {{contact}} was removed for lack of contact details. */
+export type AcceptedDraft = { revision: number; content: string; contactMissing: boolean }
+
 export async function acceptDraft(
   profileId: string,
   deskId: string,
   expectedLiveRevision: number,
   expectedDraftRevision: number,
-): Promise<DraftResult<{ revision: number }>> {
+): Promise<DraftResult<AcceptedDraft>> {
   const classify = (desk: Awaited<ReturnType<typeof findDeskById>>): DraftFailure | null => {
     if (!desk || desk.draftContent === null) return fail("no_draft")
     if (desk.revision !== expectedLiveRevision) return fail("live_changed")
@@ -401,9 +404,13 @@ export async function acceptDraft(
 
   // Agents never see contact details, so they write {{contact}} in the header.
   // It becomes the real contact line only here, in the owner's accept.
-  const content = hasContactPlaceholder(desk.draftContent)
-    ? fillContactPlaceholder(desk.draftContent, await loadContact(profileId))
-    : desk.draftContent
+  let content = desk.draftContent
+  let contactMissing = false
+  if (hasContactPlaceholder(content)) {
+    const contact = await loadContact(profileId)
+    content = fillContactPlaceholder(content, contact)
+    contactMissing = contactLine(contact) === ""
+  }
   if (content.length > MAX_WRITING_DESK_CONTENT_LENGTH) {
     return fail("invalid", {
       message: `Filling in {{contact}} makes the document ${content.length} characters, over the ${MAX_WRITING_DESK_CONTENT_LENGTH} limit. Shorten the draft and accept again.`,
@@ -427,7 +434,8 @@ export async function acceptDraft(
       draftRevision: { increment: 1 },
     },
   })
-  if (updated.count > 0) return { ok: true, value: { revision: expectedLiveRevision + 1 } }
+  // The saved content goes back so the editor shows the filled text, not the draft.
+  if (updated.count > 0) return { ok: true, value: { revision: expectedLiveRevision + 1, content, contactMissing } }
 
   return classify(await findDeskById(profileId, deskId)) ?? fail("conflict")
 }
