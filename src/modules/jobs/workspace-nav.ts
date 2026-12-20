@@ -119,6 +119,11 @@ export function writingDeskPdfHref(jobId: string, documentId: string): string {
   return `/api/writing-desk/${encodeURIComponent(jobId)}/documents/${encodeURIComponent(documentId)}/pdf`
 }
 
+/** The job's cover letter and CV as one PDF, from either document. */
+export function writingDeskMergedPdfHref(jobId: string, documentId: string): string {
+  return `/api/writing-desk/${encodeURIComponent(jobId)}/documents/${encodeURIComponent(documentId)}/merged-pdf`
+}
+
 function deskTab(jobId: string, desk: JobWritingDeskTab): JobDocumentLink {
   const type = desk.documentType ? WRITING_DESK_DOCUMENT_TYPE_LABEL[desk.documentType] : undefined
   return {

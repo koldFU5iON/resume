@@ -3,7 +3,7 @@ import { NextResponse } from "next/server"
 import { WritingDeskPDFDocument } from "@/app/components/writing-desk-pdf-document"
 import { getMasterCvDeskView, getWritingDeskDocument, type WritingDeskWithJob } from "@/modules/writing-desk/queries"
 
-function filename(title: string): string {
+export function filename(title: string): string {
   const slug = title.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
   return `${slug || "writing-desk-document"}.pdf`
 }
@@ -22,11 +22,17 @@ export async function masterCvPdfResponse(profileId: string): Promise<NextRespon
   return pdfOf(await getMasterCvDeskView(profileId))
 }
 
+/** One document rendered to PDF, with the title it is named after. */
+export async function renderDeskPdf(desk: WritingDeskWithJob): Promise<{ buffer: Uint8Array; title: string }> {
+  const title = desk.jobApplication ? `${desk.name}-${desk.jobApplication.title}` : desk.name
+  const buffer = await renderToBuffer(<WritingDeskPDFDocument markdown={desk.content} title={title} documentType={desk.documentType} />)
+  return { buffer, title }
+}
+
 async function pdfOf(desk: WritingDeskWithJob | null): Promise<NextResponse> {
   if (!desk) return NextResponse.json({ error: "Not found" }, { status: 404 })
 
-  const title = desk.jobApplication ? `${desk.name}-${desk.jobApplication.title}` : desk.name
-  const buffer = await renderToBuffer(<WritingDeskPDFDocument markdown={desk.content} title={title} documentType={desk.documentType} />)
+  const { buffer, title } = await renderDeskPdf(desk)
 
   return new NextResponse(Buffer.from(buffer), {
     headers: {

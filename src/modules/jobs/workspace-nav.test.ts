@@ -16,6 +16,7 @@ import {
   nextCompactState,
   withCurrentDocument,
   writingDeskDocumentHref,
+  writingDeskMergedPdfHref,
   writingDeskPdfHref,
   type JobDocumentAssets,
 } from "./workspace-nav"
@@ -221,6 +222,7 @@ describe("Writing Desk document URLs", () => {
   it("address documents by id, under their job", () => {
     expect(writingDeskDocumentHref("job1", "deskA")).toBe("/dashboard/job-applications/view/job1/writing/deskA")
     expect(writingDeskPdfHref("job1", "deskA")).toBe("/api/writing-desk/job1/documents/deskA/pdf")
+    expect(writingDeskMergedPdfHref("job1", "deskA")).toBe("/api/writing-desk/job1/documents/deskA/merged-pdf")
   })
 })
 

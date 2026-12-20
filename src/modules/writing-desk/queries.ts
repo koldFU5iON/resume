@@ -5,6 +5,7 @@ import { listDraftEvents } from "./draft"
 import { checkFacts, type FactWarning } from "./fact-check"
 import { getWritingDeskSourceLabel } from "./documents"
 import { getMasterCvMarkdown } from "./master"
+import { mergedExportOtherType } from "./merged-export"
 import {
   MASTER_CV_NAME,
   MASTER_CV_SOURCE_ID,
@@ -166,6 +167,25 @@ export async function listWritingDeskDocuments(
     documentType: parseWritingDeskDocumentType(documentType),
     hasDraft: draftContent !== null,
   }))
+}
+
+/**
+ * The document a merged export pairs with one of the given type (#490): the
+ * job's most recently updated document of the other type that has saved text.
+ */
+export async function getMergedExportPartner(
+  profileId: string,
+  jobApplicationId: string,
+  documentType: string | null,
+): Promise<{ id: string; name: string; content: string } | null> {
+  const other = mergedExportOtherType(documentType)
+  if (!other) return null
+  const docs = await prisma.writingDeskDocument.findMany({
+    where: { profileId, jobApplicationId, documentType: other },
+    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+    select: { id: true, name: true, content: true },
+  })
+  return docs.find(doc => doc.content.trim() !== "") ?? null
 }
 
 /**
