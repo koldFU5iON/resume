@@ -1,11 +1,12 @@
 import { Document, Page, View, Text, StyleSheet } from '@react-pdf/renderer'
+import "@/lib/pdf-fonts"
 
 const CHARCOAL = '#2D2D2D'
 const AMBER = '#B8862E'
 
 const s = StyleSheet.create({
   page: {
-    fontFamily: 'Helvetica',
+    fontFamily: 'PdfSans',
     fontSize: 10.5,
     color: CHARCOAL,
     paddingTop: '14mm',
@@ -16,13 +17,13 @@ const s = StyleSheet.create({
   },
   h1: {
     fontSize: 20,
-    fontFamily: 'Helvetica-Bold',
+    fontFamily: 'PdfSans', fontWeight: 'bold',
     color: CHARCOAL,
     lineHeight: 1.1,
     marginBottom: 2,
   },
   bold: {
-    fontFamily: 'Helvetica-Bold',
+    fontFamily: 'PdfSans', fontWeight: 'bold',
     fontSize: 10.5,
     marginBottom: 1,
   },
