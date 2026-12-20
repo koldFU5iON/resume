@@ -23,6 +23,7 @@ import {
 } from "@/modules/writing-desk/actions"
 import { writingDeskPdfHref } from "@/modules/jobs/workspace-nav"
 import { MASTER_CV_PDF_HREF } from "@/modules/writing-desk/schema"
+import { canMergeExport } from "@/modules/writing-desk/merged-export"
 import { writingDeskMarkdownToText } from "@/modules/writing-desk/markdown"
 import { CONTACT_PLACEHOLDER, hasContactPlaceholder } from "@/modules/profile-map/contact"
 import type { WritingDeskDocumentType } from "@/modules/writing-desk/schema"
@@ -32,6 +33,7 @@ import { AvailableBlocks } from "./available-blocks"
 import { CopyButton, type CopyFormat } from "./copy-button"
 import { DeleteDocumentDialog } from "./delete-document-dialog"
 import { DraftReview } from "./draft-review"
+import { ExportMenu } from "./export-menu"
 import { ExternalCvPrompt } from "./external-cv-prompt"
 import { RenameDocumentDialog } from "./rename-document-dialog"
 import { ReplaceWithCvPicker } from "./replace-with-cv-picker"
@@ -62,6 +64,7 @@ export function WritingDesk({
   sourceCVs,
   hasCvGeneration = false,
   readinessFixCount = 0,
+  mergedPartner = null,
 }: {
   desk: WritingDeskWithJob
   sourceCVs: WritingDeskSourceOption[]
@@ -69,6 +72,8 @@ export function WritingDesk({
   hasCvGeneration?: boolean
   /** Profile readiness "fix" findings, for the hint under Generate CV (0 when not checked). */
   readinessFixCount?: number
+  /** The job's cover letter or CV that a merged export would add (#490). */
+  mergedPartner?: { id: string; name: string } | null
 }) {
   const recoveryKey = `writing-desk-recovery-${desk.id}`
   const [name, setName] = useState(desk.name)
@@ -225,12 +230,16 @@ export function WritingDesk({
     }
   }
 
-  async function exportPdf() {
+  /** Exports read the saved text, so pending edits are saved first. */
+  async function settleForExport(): Promise<boolean> {
     await save.settle()
-    if (save.isDirty()) {
-      toast.error("Save the document before exporting")
-      return
-    }
+    if (!save.isDirty()) return true
+    toast.error("Save the document before exporting")
+    return false
+  }
+
+  async function exportPdf() {
+    if (!(await settleForExport())) return
     window.open(job ? writingDeskPdfHref(job.id, desk.id) : MASTER_CV_PDF_HREF, "_blank")
   }
 
@@ -330,11 +339,15 @@ export function WritingDesk({
         </div>
         <SaveStatus state={saveState} onRetry={save.retry} onResolve={() => save.setConflictOpen(true)} />
         <div className="flex items-center gap-1.5">
-          <Button variant="outline" size="sm" className="h-7 gap-1 text-xs" onClick={() => void exportPdf()} title="Download as PDF">
-            <Download className="size-3" aria-hidden="true" />
-            Export
-            <span className="sr-only">as PDF</span>
-          </Button>
+          {job && mergedPartner && canMergeExport({ documentType, content, partner: mergedPartner }) ? (
+            <ExportMenu jobId={job.id} documentId={desk.id} partnerName={mergedPartner.name} onExport={() => void exportPdf()} settle={settleForExport} />
+          ) : (
+            <Button variant="outline" size="sm" className="h-7 gap-1 text-xs" onClick={() => void exportPdf()} title="Download as PDF">
+              <Download className="size-3" aria-hidden="true" />
+              Export
+              <span className="sr-only">as PDF</span>
+            </Button>
+          )}
           <CopyButton onCopy={copyDocument} />
         </div>
         <Button variant="ghost" size="sm" className="h-7 gap-1.5 text-xs" onClick={openPanel}><Sparkles className="size-3.5" />Ask coach</Button>

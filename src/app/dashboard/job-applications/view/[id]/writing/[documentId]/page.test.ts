@@ -4,6 +4,7 @@ vi.mock("@/lib/session", () => ({ requireProfile: vi.fn().mockResolvedValue({ pr
 vi.mock("@/modules/writing-desk/queries", () => ({
   getWritingDeskDocument: vi.fn(),
   listWritingDeskSourceCVs: vi.fn().mockResolvedValue([]),
+  getMergedExportPartner: vi.fn().mockResolvedValue({ id: "desk-l", name: "Letter", content: "Dear team" }),
 }))
 vi.mock("@/modules/cv-generation/queries", () => ({ hasCvGeneration: vi.fn().mockResolvedValue(true) }))
 vi.mock("../_components/writing-desk", () => ({ WritingDesk: () => null }))
@@ -25,6 +26,8 @@ describe("Writing Desk document page", () => {
     expect(getWritingDeskDocument).toHaveBeenCalledWith("profile-1", "job-1", "desk-b")
     expect(element.props.desk).toEqual({ id: "desk-b" })
     expect(element.props.hasCvGeneration).toBe(true)
+    // The partner's text stays on the server.
+    expect(element.props.mergedPartner).toEqual({ id: "desk-l", name: "Letter" })
   })
 
   it("is not found for another profile's document or another job's", async () => {

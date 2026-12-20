@@ -19,7 +19,7 @@ import { listDraftEvents } from "./draft"
 import { checkFacts } from "./fact-check"
 import { validateDraftMarkdown } from "./validate"
 import { getMasterCvMarkdown } from "./master"
-import { getMasterCvDeskView, getWritingDeskDocument, listWritingDeskDocuments, listWritingDeskJobs, listWritingDeskSourceCVs } from "./queries"
+import { getMasterCvDeskView, getMergedExportPartner, getWritingDeskDocument, listWritingDeskDocuments, listWritingDeskJobs, listWritingDeskSourceCVs } from "./queries"
 
 const mockDeskFindFirst = vi.mocked(prisma.writingDeskDocument.findFirst)
 const mockDeskFindMany = vi.mocked(prisma.writingDeskDocument.findMany)
@@ -134,6 +134,36 @@ describe("getWritingDeskDocument", () => {
       { tool: "remove_section", createdAt: at(30) },
       { tool: "create_draft", createdAt: at(20) },
     ])
+  })
+})
+
+describe("getMergedExportPartner", () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it.each([["cv", "cover-letter"], ["cover-letter", "cv"]])("for a %s, takes the newest non-empty %s of the profile's job", async (type, other) => {
+    mockDeskFindMany.mockResolvedValue([
+      { id: "newest-empty", name: "Blank", content: "  \n" },
+      { id: "newer", name: "Newer", content: "Text" },
+      { id: "older", name: "Older", content: "Text" },
+    ] as never)
+
+    await expect(getMergedExportPartner("profile-1", "job-1", type)).resolves.toEqual({ id: "newer", name: "Newer", content: "Text" })
+
+    expect(mockDeskFindMany).toHaveBeenCalledWith({
+      where: { profileId: "profile-1", jobApplicationId: "job-1", documentType: other },
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      select: { id: true, name: true, content: true },
+    })
+  })
+
+  it("is null when every candidate is empty", async () => {
+    mockDeskFindMany.mockResolvedValue([{ id: "a", name: "A", content: "" }] as never)
+    await expect(getMergedExportPartner("profile-1", "job-1", "cv")).resolves.toBeNull()
+  })
+
+  it.each([null, "other", "interview-prep"])("does not query for type %s", async type => {
+    await expect(getMergedExportPartner("profile-1", "job-1", type)).resolves.toBeNull()
+    expect(mockDeskFindMany).not.toHaveBeenCalled()
   })
 })
 
