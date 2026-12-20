@@ -2,17 +2,16 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 import { createElement, type ReactElement } from "react"
 import { describe, expect, it } from "vitest"
-import { renderToBuffer, type DocumentProps } from "@react-pdf/renderer"
 import { definePDFJSModule, extractText, getDocumentProxy } from "unpdf"
-import { PDF_FONT_FILES } from "@/lib/pdf-fonts"
+import { PDF_FONT_FILES, renderPdfBuffer } from "@/lib/pdf-fonts"
 import { WritingDeskPDFDocument } from "@/app/components/writing-desk-pdf-document"
 import { CoverLetterPDFDocument } from "@/app/components/cover-letter-pdf-document"
 
 const text = "Wētā Workshop, Māori, Café"
 
-async function pdfText(element: Parameters<typeof renderToBuffer>[0]) {
+async function pdfText(element: Parameters<typeof renderPdfBuffer>[0]) {
   await definePDFJSModule(() => import("pdfjs-dist/legacy/build/pdf.mjs"))
-  const buffer = await renderToBuffer(element)
+  const buffer = await renderPdfBuffer(element)
   const pdf = await getDocumentProxy(new Uint8Array(buffer))
   const { text: out } = await extractText(pdf, { mergePages: true })
   return { raw: Buffer.from(buffer).toString("latin1"), text: out }
@@ -39,5 +38,13 @@ describe("PDF fonts", () => {
       CoverLetterPDFDocument({ content: text }),
     )
     expect(out).toContain("Wētā")
+  })
+
+  it("keeps the first letter of plain-text headings and paragraphs", async () => {
+    const markdown = "# Name\n\nHello team here.\n\nDear team,\n\nSecond paragraph"
+    for (const documentType of ["cv", null] as const) {
+      const { text: out } = await pdfText(WritingDeskPDFDocument({ markdown, documentType }))
+      expect(out).toContain("Name\nHello team here.\nDear team,\nSecond paragraph")
+    }
   })
 })

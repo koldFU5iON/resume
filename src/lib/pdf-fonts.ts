@@ -1,5 +1,6 @@
 import path from "node:path"
-import { Font } from "@react-pdf/renderer"
+import type { ReactElement } from "react"
+import { Font, renderToBuffer, type DocumentProps } from "@react-pdf/renderer"
 
 // @react-pdf's built-in Helvetica and Courier are WinAnsi fonts with no glyphs
 // for characters such as the macrons in "Wētā", so the PDFs use bundled Noto
@@ -33,6 +34,32 @@ export function registerPdfFonts() {
     ],
   })
   Font.register({ family: PDF_MONO, src: fontPath("NotoSansMono-Regular.ttf") })
+}
+
+// A parsed font is cached on its source and reused by every later render, and
+// a second render with the same parsed font garbles glyphs (the first letters
+// vanish, the text layer maps wrong characters). So every render starts from
+// freshly parsed fonts, and renders run one at a time so none loses its fonts
+// mid-flight.
+let queue: Promise<unknown> = Promise.resolve()
+
+function resetPdfFonts() {
+  for (const family of Object.values(Font.getRegisteredFonts())) {
+    for (const source of family.sources) {
+      source.data = null
+      source.loadResultPromise = null
+    }
+  }
+}
+
+export function renderPdfBuffer(element: ReactElement<DocumentProps>): Promise<Buffer> {
+  const run = queue.then(() => {
+    registerPdfFonts()
+    resetPdfFonts()
+    return renderToBuffer(element)
+  })
+  queue = run.catch(() => undefined)
+  return run
 }
 
 registerPdfFonts()

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { renderToBuffer } from '@react-pdf/renderer'
+import { renderPdfBuffer } from '@/lib/pdf-fonts'
 import { requireProfile } from '@/lib/session'
 import { getCoverLetter } from '@/modules/cover-letters/queries'
 import { CoverLetterPDFDocument } from '@/app/components/cover-letter-pdf-document'
@@ -16,7 +16,7 @@ export async function GET(
   const letter = await getCoverLetter(profile.id, id)
   if (!letter) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const buffer = await renderToBuffer(<CoverLetterPDFDocument content={letter.content} />)
+  const buffer = await renderPdfBuffer(<CoverLetterPDFDocument content={letter.content} />)
 
   const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, '-')
   const nameSlug = safe(profile.name)
