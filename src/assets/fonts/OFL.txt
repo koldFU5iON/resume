@@ -1,0 +1,12 @@
+Noto Sans and Noto Sans Mono
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+
+These Font Software files are licensed under the SIL Open Font License,
+Version 1.1. The full license text and FAQ are available at
+https://openfontlicense.org (https://scripts.sil.org/OFL).
+
+Summary: the fonts may be used, studied, copied, merged, embedded, modified,
+redistributed and sold, provided that the copyright notice and this license
+notice stay with every copy, the fonts are not sold by themselves, and any
+modified version does not use the Reserved Font Name. The Font Software is
+provided "as is", without warranty of any kind.

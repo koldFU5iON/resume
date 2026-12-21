@@ -28,6 +28,7 @@ const nextConfig: NextConfig = {
       "./CHANGELOG.md",
     ],
     "/api/**": [
+      "./src/assets/fonts/*.ttf",
       "./src/lib/prompts/*.md",
     ],
   },

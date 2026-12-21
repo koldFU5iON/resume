@@ -1,5 +1,5 @@
-import { renderToBuffer } from "@react-pdf/renderer"
 import { NextResponse } from "next/server"
+import { renderPdfBuffer } from "@/lib/pdf-fonts"
 import { WritingDeskPDFDocument } from "@/app/components/writing-desk-pdf-document"
 import { getMasterCvDeskView, getWritingDeskDocument, type WritingDeskWithJob } from "@/modules/writing-desk/queries"
 
@@ -25,7 +25,7 @@ export async function masterCvPdfResponse(profileId: string): Promise<NextRespon
 /** One document rendered to PDF, with the title it is named after. */
 export async function renderDeskPdf(desk: WritingDeskWithJob): Promise<{ buffer: Uint8Array; title: string }> {
   const title = desk.jobApplication ? `${desk.name}-${desk.jobApplication.title}` : desk.name
-  const buffer = await renderToBuffer(<WritingDeskPDFDocument markdown={desk.content} title={title} documentType={desk.documentType} />)
+  const buffer = await renderPdfBuffer(<WritingDeskPDFDocument markdown={desk.content} title={title} documentType={desk.documentType} />)
   return { buffer, title }
 }
 

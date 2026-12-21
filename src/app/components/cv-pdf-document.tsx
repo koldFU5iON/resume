@@ -1,4 +1,5 @@
 import { Document, Page, View, Text, Link, StyleSheet } from '@react-pdf/renderer'
+import "@/lib/pdf-fonts"
 import type { CVWithMeta } from '@/modules/cv/types'
 import type { CVSection, HeaderData, ExperienceData, EducationData, CertificationData, LanguagesData, CustomData } from '@/modules/cv/schema'
 import { parseInlineMarkdown } from '@/modules/cv/inline-markdown'
@@ -22,7 +23,7 @@ const AMBER = '#B8862E'
 // Type scale: 10.5pt body, 10pt secondary (labels/dates/titles), 9.5pt micro (headings/contact)
 const s = StyleSheet.create({
   page: {
-    fontFamily: 'Helvetica',
+    fontFamily: 'PdfSans',
     fontSize: 10.5,
     color: CHARCOAL,
     paddingTop: '14mm',
@@ -39,7 +40,7 @@ const s = StyleSheet.create({
   },
   name: {
     fontSize: 20,
-    fontFamily: 'Helvetica-Bold',
+    fontFamily: 'PdfSans', fontWeight: 'bold',
     color: CHARCOAL,
     lineHeight: 1.1,
   },
@@ -49,7 +50,7 @@ const s = StyleSheet.create({
   },
   subheadline: {
     fontSize: 10.5,
-    fontFamily: 'Helvetica-Bold',
+    fontFamily: 'PdfSans', fontWeight: 'bold',
     marginTop: 1,
   },
   contact: {
@@ -72,7 +73,7 @@ const s = StyleSheet.create({
   },
   sectionHeadingText: {
     fontSize: 9.5,
-    fontFamily: 'Helvetica-Bold',
+    fontFamily: 'PdfSans', fontWeight: 'bold',
     color: CHARCOAL,
     letterSpacing: 0.6,
   },
@@ -81,14 +82,14 @@ const s = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'flex-start',
   },
-  bold: { fontFamily: 'Helvetica-Bold' },
-  italic: { fontFamily: 'Helvetica-Oblique' },
+  bold: { fontFamily: 'PdfSans', fontWeight: 'bold' },
+  italic: { fontFamily: 'PdfSans', fontStyle: 'italic' },
   link: { color: AMBER, textDecoration: 'none' },
   // Secondary: dates, locations — intentionally smaller than body
   meta: { fontSize: 10, color: '#111111' },
   metaRight: { fontSize: 10, color: '#111111', flexShrink: 0, textAlign: 'right' },
   // Role titles within a job — semibold anchor line, mirrors .cv-role-title
-  role: { fontFamily: 'Helvetica-Bold', fontSize: 10, marginTop: 1 },
+  role: { fontFamily: 'PdfSans', fontWeight: 'bold', fontSize: 10, marginTop: 1 },
   // Annotation under the titles line — explains promotions/title changes
   subtitle: { fontSize: 10, fontStyle: 'italic', color: '#444444', marginTop: 1 },
   jobEnd: { marginBottom: 10 },

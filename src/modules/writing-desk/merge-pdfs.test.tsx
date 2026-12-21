@@ -47,7 +47,7 @@ describe("mergePdfs", () => {
     expect(merged.links).toEqual([...first.links, ...second.links])
     expect(merged.links[0]).toContain("https://example.com/portfolio")
     expect(merged.title).toBe("Acme-Lead-cover-letter-and-cv")
-  })
+  }, 30_000) // renders and embeds fonts for a multi-page CV: slow when the suite runs in parallel
 
   it("rejects when an input isn't a PDF", async () => {
     const letter = await render(LETTER, "cover-letter")
