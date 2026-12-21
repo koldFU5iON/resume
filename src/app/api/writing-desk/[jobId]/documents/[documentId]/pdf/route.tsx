@@ -10,5 +10,5 @@ export async function GET(
   { params }: { params: Promise<{ jobId: string; documentId: string }> },
 ) {
   const [{ jobId, documentId }, { profile }] = await Promise.all([params, requireProfile()])
-  return writingDeskPdfResponse(profile.id, jobId, documentId)
+  return writingDeskPdfResponse(profile.id, profile.name, jobId, documentId)
 }

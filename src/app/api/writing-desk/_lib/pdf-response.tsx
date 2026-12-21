@@ -3,9 +3,12 @@ import { renderPdfBuffer } from "@/lib/pdf-fonts"
 import { WritingDeskPDFDocument } from "@/app/components/writing-desk-pdf-document"
 import { getMasterCvDeskView, getWritingDeskDocument, type WritingDeskWithJob } from "@/modules/writing-desk/queries"
 
-export function filename(title: string): string {
-  const slug = title.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
-  return `${slug || "writing-desk-document"}.pdf`
+const slugOf = (text: string) => text.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "")
+
+/** `<Owner-Name>_<title>.pdf`; the owner prefix is left out when the name has no usable characters. */
+export function filename(title: string, ownerName = ""): string {
+  const owner = slugOf(ownerName)
+  return `${owner ? `${owner}_` : ""}${slugOf(title) || "writing-desk-document"}.pdf`
 }
 
 /**
@@ -13,13 +16,13 @@ export function filename(title: string): string {
  * doesn't belong to the job. Named after the document and the job, so two
  * documents of one job export to different files.
  */
-export async function writingDeskPdfResponse(profileId: string, jobId: string, documentId: string): Promise<NextResponse> {
-  return pdfOf(await getWritingDeskDocument(profileId, jobId, documentId))
+export async function writingDeskPdfResponse(profileId: string, ownerName: string, jobId: string, documentId: string): Promise<NextResponse> {
+  return pdfOf(ownerName, await getWritingDeskDocument(profileId, jobId, documentId))
 }
 
 /** The master CV (#469) as a PDF download, or 404 when the profile has none. */
-export async function masterCvPdfResponse(profileId: string): Promise<NextResponse> {
-  return pdfOf(await getMasterCvDeskView(profileId))
+export async function masterCvPdfResponse(profileId: string, ownerName: string): Promise<NextResponse> {
+  return pdfOf(ownerName, await getMasterCvDeskView(profileId))
 }
 
 /** One document rendered to PDF, with the title it is named after. */
@@ -29,7 +32,7 @@ export async function renderDeskPdf(desk: WritingDeskWithJob): Promise<{ buffer:
   return { buffer, title }
 }
 
-async function pdfOf(desk: WritingDeskWithJob | null): Promise<NextResponse> {
+async function pdfOf(ownerName: string, desk: WritingDeskWithJob | null): Promise<NextResponse> {
   if (!desk) return NextResponse.json({ error: "Not found" }, { status: 404 })
 
   const { buffer, title } = await renderDeskPdf(desk)
@@ -37,7 +40,7 @@ async function pdfOf(desk: WritingDeskWithJob | null): Promise<NextResponse> {
   return new NextResponse(Buffer.from(buffer), {
     headers: {
       "Content-Type": "application/pdf",
-      "Content-Disposition": `attachment; filename="${filename(title)}"`,
+      "Content-Disposition": `attachment; filename="${filename(title, ownerName)}"`,
     },
   })
 }

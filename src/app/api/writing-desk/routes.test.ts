@@ -1,15 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-vi.mock("@/lib/session", () => ({ requireProfile: vi.fn().mockResolvedValue({ profile: { id: "profile-1" } }) }))
+vi.mock("@/lib/session", () => ({ requireProfile: vi.fn().mockResolvedValue({ profile: { id: "profile-1", name: "Devon Stanton" } }) }))
 vi.mock("@/modules/writing-desk/documents", () => ({ getPrimaryWritingDeskId: vi.fn() }))
-vi.mock("@/modules/writing-desk/queries", () => ({ getWritingDeskDocument: vi.fn() }))
+vi.mock("@/modules/writing-desk/queries", () => ({ getWritingDeskDocument: vi.fn(), getMasterCvDeskView: vi.fn() }))
 vi.mock("@react-pdf/renderer", () => ({ Font: { register: vi.fn(), getRegisteredFonts: () => ({}) }, renderToBuffer: vi.fn().mockResolvedValue(new Uint8Array([37, 80, 68, 70])) }))
 vi.mock("@/app/components/writing-desk-pdf-document", () => ({ WritingDeskPDFDocument: () => null }))
 
 import type { NextRequest } from "next/server"
 import { getPrimaryWritingDeskId } from "@/modules/writing-desk/documents"
-import { getWritingDeskDocument } from "@/modules/writing-desk/queries"
+import { getMasterCvDeskView, getWritingDeskDocument } from "@/modules/writing-desk/queries"
 import { GET as legacyGET } from "./[jobId]/pdf/route"
+import { GET as masterCvGET } from "./master-cv/pdf/route"
+import { requireProfile } from "@/lib/session"
 import { GET as documentGET } from "./[jobId]/documents/[documentId]/pdf/route"
 
 const request = {} as NextRequest
@@ -31,7 +33,7 @@ describe("PDF export by document id", () => {
 
     expect(getWritingDeskDocument).toHaveBeenCalledWith("profile-1", "job-1", "desk-b")
     expect(res.status).toBe(200)
-    expect(res.headers.get("Content-Disposition")).toBe('attachment; filename="CV-short-Lead-PM.pdf"')
+    expect(res.headers.get("Content-Disposition")).toBe('attachment; filename="Devon-Stanton_CV-short-Lead-PM.pdf"')
   })
 
   it("is 404 for another profile's document or another job's", async () => {
@@ -39,6 +41,25 @@ describe("PDF export by document id", () => {
 
     const res = await documentGET(request, { params: Promise.resolve({ jobId: "job-1", documentId: "foreign" }) })
     expect(res.status).toBe(404)
+  })
+})
+
+describe("PDF filename owner prefix", () => {
+  it("names the master CV after the owner and the document", async () => {
+    vi.mocked(getMasterCvDeskView).mockResolvedValue({ ...desk("Master CV"), jobApplication: null } as never)
+
+    const res = await masterCvGET()
+
+    expect(res.headers.get("Content-Disposition")).toBe('attachment; filename="Devon-Stanton_Master-CV.pdf"')
+  })
+
+  it("leaves the prefix out when the name has no usable characters", async () => {
+    vi.mocked(requireProfile).mockResolvedValueOnce({ profile: { id: "profile-1", name: "你好" } } as never)
+    vi.mocked(getWritingDeskDocument).mockResolvedValue(desk("CV") as never)
+
+    const res = await documentGET(request, { params: Promise.resolve({ jobId: "job-1", documentId: "desk-b" }) })
+
+    expect(res.headers.get("Content-Disposition")).toBe('attachment; filename="CV-Lead-PM.pdf"')
   })
 })
 

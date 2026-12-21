@@ -6,5 +6,5 @@ export const maxDuration = 30
 /** The signed-in profile's master CV (#469) as a PDF. */
 export async function GET() {
   const { profile } = await requireProfile()
-  return masterCvPdfResponse(profile.id)
+  return masterCvPdfResponse(profile.id, profile.name)
 }
