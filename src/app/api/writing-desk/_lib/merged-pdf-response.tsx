@@ -11,7 +11,7 @@ const FAILED = "Couldn't create the merged PDF. Try again, or export each docume
  * One PDF of the job's cover letter followed by its CV (#490): the given
  * document and the newest non-empty one of the other type. All or nothing.
  */
-export async function writingDeskMergedPdfResponse(profileId: string, jobId: string, documentId: string): Promise<NextResponse> {
+export async function writingDeskMergedPdfResponse(profileId: string, ownerName: string, jobId: string, documentId: string): Promise<NextResponse> {
   try {
     const desk = await getWritingDeskDocument(profileId, jobId, documentId)
     if (!desk) return NextResponse.json({ error: "Not found" }, { status: 404 })
@@ -25,12 +25,13 @@ export async function writingDeskMergedPdfResponse(profileId: string, jobId: str
     const [coverLetter, cv] = desk.documentType === "cover-letter" ? [desk, partner] : [partner, desk]
     const buffers = [(await renderDeskPdf(coverLetter)).buffer, (await renderDeskPdf(cv)).buffer]
     const title = [desk.jobApplication?.company, desk.jobApplication?.title, "cover-letter-and-cv"].filter(Boolean).join("-")
+    const fileTitle = ["cover-letter-and-cv", desk.jobApplication?.title].filter(Boolean).join("-")
     const merged = await mergePdfs(buffers, { title })
 
     return new NextResponse(Buffer.from(merged), {
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename="${filename(title)}"`,
+        "Content-Disposition": `attachment; filename="${filename(fileTitle, ownerName)}"`,
       },
     })
   } catch (error) {

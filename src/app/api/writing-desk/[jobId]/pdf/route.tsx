@@ -17,5 +17,5 @@ export async function GET(
   const [{ jobId }, { profile }] = await Promise.all([params, requireProfile()])
   const documentId = await getPrimaryWritingDeskId(profile.id, jobId)
   if (!documentId) return NextResponse.json({ error: "Not found" }, { status: 404 })
-  return writingDeskPdfResponse(profile.id, jobId, documentId)
+  return writingDeskPdfResponse(profile.id, profile.name, jobId, documentId)
 }

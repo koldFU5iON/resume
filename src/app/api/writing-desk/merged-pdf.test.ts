@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-vi.mock("@/lib/session", () => ({ requireProfile: vi.fn().mockResolvedValue({ profile: { id: "profile-1" } }) }))
+vi.mock("@/lib/session", () => ({ requireProfile: vi.fn().mockResolvedValue({ profile: { id: "profile-1", name: "Devon Stanton" } }) }))
 vi.mock("@/modules/writing-desk/queries", () => ({ getWritingDeskDocument: vi.fn(), getMergedExportPartner: vi.fn() }))
 vi.mock("@/modules/writing-desk/merge-pdfs", () => ({ mergePdfs: vi.fn() }))
 vi.mock("@react-pdf/renderer", () => ({ Font: { register: vi.fn(), getRegisteredFonts: () => ({}) }, renderToBuffer: vi.fn() }))
@@ -43,20 +43,20 @@ describe("merged PDF export", () => {
     expect(getWritingDeskDocument).toHaveBeenCalledWith("profile-1", "job-1", documentId)
   })
 
-  it("names the file and the PDF after the company and job", async () => {
+  it("names the file after the owner and job, and the PDF after the company and job", async () => {
     const res = await get("cv-1")
 
-    expect(res.headers.get("Content-Disposition")).toBe('attachment; filename="Acme-Co.-Lead-PM-cover-letter-and-cv.pdf"')
+    expect(res.headers.get("Content-Disposition")).toBe('attachment; filename="Devon-Stanton_cover-letter-and-cv-Lead-PM.pdf"')
     expect(vi.mocked(mergePdfs).mock.calls[0][1]).toEqual({ title: "Acme Co.-Lead PM-cover-letter-and-cv" })
   })
 
-  it("leaves an empty company out of the filename", async () => {
+  it("keeps the company out of the filename whether or not it is set", async () => {
     const jobApplication = { ...job, company: "" }
     setup([{ ...cv, jobApplication }, { ...letter, jobApplication }])
 
     const res = await get("cv-1")
 
-    expect(res.headers.get("Content-Disposition")).toBe('attachment; filename="Lead-PM-cover-letter-and-cv.pdf"')
+    expect(res.headers.get("Content-Disposition")).toBe('attachment; filename="Devon-Stanton_cover-letter-and-cv-Lead-PM.pdf"')
   })
 
   it("answers 404 for a document that isn't the profile's or the job's", async () => {
