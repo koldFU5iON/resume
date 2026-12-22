@@ -401,6 +401,48 @@ export async function ignoreJob(jobId: string): Promise<void> {
   revalidatePath('/dashboard/job-hunt')
 }
 
+// ── importJobs / ignoreJobs (bulk) ────────────────────────────────────────────
+
+const BULK_IMPORT_LIMIT = 25
+
+type BulkImportResult =
+  | { ok: true; imported: number; failed: number }
+  | { ok: false; error: string }
+
+export async function importJobs(ids: string[]): Promise<BulkImportResult> {
+  const unique = [...new Set(ids)]
+  if (unique.length === 0) return { ok: true, imported: 0, failed: 0 }
+  if (unique.length > BULK_IMPORT_LIMIT) {
+    return { ok: false, error: `Select at most ${BULK_IMPORT_LIMIT} roles to import at once` }
+  }
+
+  let imported = 0
+  let failed = 0
+  // One at a time so the assessment queue is not flooded.
+  for (const id of unique) {
+    try {
+      const r = await importJob(id)
+      if (r.ok) imported++
+      else failed++
+    } catch {
+      failed++
+    }
+  }
+  return { ok: true, imported, failed }
+}
+
+export async function ignoreJobs(ids: string[]): Promise<{ ignored: number }> {
+  const unique = [...new Set(ids)]
+  if (unique.length === 0) return { ignored: 0 }
+  const { profile } = await requireProfile()
+  const res = await prisma.discoveredJob.updateMany({
+    where: { id: { in: unique }, profileId: profile.id, status: { in: ['new', 'scored'] } },
+    data: { status: 'ignored' },
+  })
+  revalidatePath('/dashboard/job-hunt')
+  return { ignored: res.count }
+}
+
 // ── removeDiscoveredJob ───────────────────────────────────────────────────────
 
 export async function removeDiscoveredJob(jobId: string): Promise<void> {

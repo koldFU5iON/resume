@@ -28,7 +28,15 @@ export type DiscoveredJobWithWatch = {
   boardSource: { provider: string } | null
 }
 
-export function JobQueueRow({ job }: { job: DiscoveredJobWithWatch }) {
+export function JobQueueRow({
+  job,
+  selected = false,
+  onSelectChange,
+}: {
+  job: DiscoveredJobWithWatch
+  selected?: boolean
+  onSelectChange?: (checked: boolean) => void
+}) {
   const [isImporting, startImport] = useTransition()
   const [isIgnoring, startIgnore] = useTransition()
   const [isRemoving, startRemove] = useTransition()
@@ -76,8 +84,17 @@ export function JobQueueRow({ job }: { job: DiscoveredJobWithWatch }) {
   const isRecentPost = job.postedAt !== null && (daysAgo(job.postedAt) ?? Infinity) < 7
 
   return (
-    <div className="flex flex-col gap-3 px-4 py-3.5 @xl:flex-row @xl:items-start @xl:justify-between @xl:gap-4">
-      <div className="min-w-0 space-y-1">
+    <div className="flex flex-col gap-3 px-4 py-3.5 @xl:flex-row @xl:items-start @xl:gap-4">
+      {onSelectChange && !isImported && !isIgnored && (
+        <input
+          type="checkbox"
+          checked={selected}
+          onChange={(e) => onSelectChange(e.target.checked)}
+          aria-label={`Select ${job.title} at ${job.company}`}
+          className="mt-1 size-4 shrink-0 self-start"
+        />
+      )}
+      <div className="min-w-0 flex-1 space-y-1">
         <p className="font-medium leading-snug">{job.title}</p>
         <p className="text-sm text-muted-foreground">
           {job.company}
