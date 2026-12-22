@@ -8,6 +8,7 @@ import { getDeepDiveForCoach } from '@/modules/deep-dive/coach'
 import { getDeepDiveSummary } from '@/modules/deep-dive/queries'
 import { getLatestAssessment } from '@/modules/job-assessment/queries'
 import { PATCHABLE_PROFILE_FIELDS } from '@/modules/profile/schema'
+import { listWritingDeskDocuments, listWritingDeskDocumentsForAssistant } from '@/modules/writing-desk/queries'
 
 type OwnershipTable =
   | 'cVDocument'
@@ -71,14 +72,15 @@ export function createChatTools(profileId: string) {
     ...profileTools(profileId),
 
     get_job_application: tool({
-      description: 'Fetch a job application including full job description, early assessment fit score, notes, and whether it has a deep dive report.',
+      description: 'Fetch a job application including full job description, early assessment fit score, notes, whether it has a deep dive report, and its Writing Desk documents (deskId, to pass to get_writing_desk).',
       inputSchema: zodSchema(z.object({ jobId: z.string() })),
       execute: async ({ jobId }) => {
         const job = await prisma.jobApplication.findUnique({ where: { id: jobId } })
         if (!job || job.profileId !== profileId) throw new Error('Resource not found or access denied')
-        const [deepDive, early] = await Promise.all([
+        const [deepDive, early, deskDocs] = await Promise.all([
           getDeepDiveSummary(profileId, jobId).catch(() => null),
           getLatestAssessment(profileId, jobId).catch(() => null),
+          listWritingDeskDocuments(profileId, jobId).catch(() => []),
         ])
         return {
           deepDive: deepDive?.hasReport
@@ -89,6 +91,12 @@ export function createChatTools(profileId: string) {
           status: job.status,
           jobDescription: job.jobDescription,
           notes: job.notes,
+          writingDeskDocuments: deskDocs.map(d => ({
+            deskId: d.id,
+            name: d.name,
+            documentType: d.documentType,
+            hasDraft: d.hasDraft,
+          })),
           earlyAssessment: early?.status === 'complete'
             ? { score: early.score, level: early.level, blocked: early.blocked, blockers: early.blockers.map(b => `${b.severity}: ${b.label}`), strengths: early.strengths, gaps: early.gaps }
             : null,
@@ -149,7 +157,7 @@ export function createChatTools(profileId: string) {
 
     list_cv_documents: tool({
       description:
-        "List all of the user's CV documents with their IDs, job titles, and companies. Use when the user references a CV by name but you don't have the cvId from page context.",
+        "List the user's old CV Builder CV documents only (not Writing Desk documents: use list_writing_desk_documents for current CVs) with their IDs, job titles, and companies. Use when the user references a CV by name but you don't have the cvId from page context.",
       inputSchema: zodSchema(z.object({})),
       execute: async () => {
         const cvs = await prisma.cVDocument.findMany({
@@ -168,7 +176,7 @@ export function createChatTools(profileId: string) {
 
     list_cover_letters: tool({
       description:
-        "List all of the user's cover letter documents with their IDs, job titles, and companies. Use when the user references a cover letter but you don't have the letterId from page context.",
+        "List the user's old cover letter editor documents only (not Writing Desk documents: use list_writing_desk_documents for current cover letters) with their IDs, job titles, and companies. Use when the user references a cover letter but you don't have the letterId from page context.",
       inputSchema: zodSchema(z.object({})),
       execute: async () => {
         const letters = await prisma.coverLetterDocument.findMany({
@@ -181,6 +189,28 @@ export function createChatTools(profileId: string) {
           jobTitle: l.jobTitle ?? null,
           company: l.company ?? null,
           createdAt: l.createdAt,
+        }))
+      },
+    }),
+
+    list_writing_desk_documents: tool({
+      description:
+        "List the user's Writing Desk documents (CVs and cover letters) with deskId, name, type, company, role and whether a pending draft exists. " +
+        'This is the place to find a current CV or cover letter. Use it when the user refers to a document by company or role and the deskId is not in page context. ' +
+        'Pass jobId to list only one job\'s documents. It returns no document content: call get_writing_desk with a deskId to read one.',
+      inputSchema: zodSchema(z.object({ jobId: z.string().optional() })),
+      execute: async ({ jobId }) => {
+        if (jobId) await assertOwnership('jobApplication', jobId, profileId)
+        const docs = await listWritingDeskDocumentsForAssistant(profileId, jobId)
+        return docs.map(d => ({
+          deskId: d.id,
+          name: d.name,
+          documentType: d.documentType,
+          company: d.job?.company ?? null,
+          jobTitle: d.job?.title ?? null,
+          jobId: d.job?.id ?? null,
+          hasDraft: d.hasDraft,
+          updatedAt: d.updatedAt,
         }))
       },
     }),
@@ -273,7 +303,7 @@ export function createChatTools(profileId: string) {
     }),
 
     get_writing_desk: tool({
-      description: 'Fetch a Writing Desk document, its revision, linked job context, and optional source CV metadata.',
+      description: 'Fetch a Writing Desk document, its revision, any pending draft, linked job context, and optional source CV metadata.',
       inputSchema: zodSchema(z.object({ deskId: z.string() })),
       execute: async ({ deskId }) => {
         await assertOwnership('writingDeskDocument', deskId, profileId)
@@ -281,15 +311,24 @@ export function createChatTools(profileId: string) {
           where: { id: deskId },
           select: {
             id: true,
+            name: true,
             content: true,
             revision: true,
+            draftContent: true,
+            draftRevision: true,
             documentType: true,
             sourceLabel: true,
             jobApplication: { select: { id: true, title: true, company: true, jobDescription: true, notes: true } },
           },
         })
         if (!desk) throw new Error('Writing desk not found')
-        return desk
+        const { draftContent, draftRevision, ...rest } = desk
+        return {
+          ...rest,
+          // A generated or agent-written draft waits here until the user accepts it.
+          pendingDraft: draftContent !== null ? { content: draftContent, revision: draftRevision } : null,
+          note: 'content and revision are the live version. pendingDraft is not accepted yet. propose_writing_desk_update uses the live revision.',
+        }
       },
     }),
 
