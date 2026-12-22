@@ -116,6 +116,7 @@ export function DiscoveredJobs({ jobs }: Props) {
   const foundToday  = visible.filter(j => (j.status === 'new' || j.status === 'scored') && new Date(j.createdAt) >= today)
   const underReview = visible.filter(j => (j.status === 'new' || j.status === 'scored') && new Date(j.createdAt) < today)
   const imported    = visible.filter(j => j.status === 'imported')
+  const ignored     = visible.filter(j => j.status === 'ignored')
 
   const visiblePendingIds = [...foundToday, ...underReview].map(j => j.id)
   // Only ever act on rows that are visible and pending.
@@ -265,7 +266,7 @@ export function DiscoveredJobs({ jobs }: Props) {
         </div>
       )}
 
-      {foundToday.length + underReview.length + imported.length === 0 ? (
+      {foundToday.length + underReview.length + imported.length + ignored.length === 0 ? (
         <div className="rounded-lg border border-dashed px-6 py-10 text-center">
           <p className="text-sm text-muted-foreground">
             {hasFilters && jobs.length > 0
@@ -284,6 +285,7 @@ export function DiscoveredJobs({ jobs }: Props) {
           <GroupAccordion title="Found today"   jobs={foundToday}  pillVariant="amber"   defaultOpen={true} selected={selected} onToggle={toggle} />
           <GroupAccordion title="Under review"  jobs={underReview} pillVariant="neutral" defaultOpen={true} selected={selected} onToggle={toggle} />
           <GroupAccordion title="Imported"      jobs={imported}    pillVariant="green"   defaultOpen={false} />
+          <GroupAccordion title="Ignored"       jobs={ignored}     pillVariant="neutral" defaultOpen={true} />
         </>
       )}
     </section>
