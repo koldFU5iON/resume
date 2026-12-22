@@ -42,7 +42,7 @@ vi.mock('@/modules/onboarding/schema', () => ({
   }),
 }))
 
-import { addCompany, scanCompany, importJob, ignoreJob, addCompanyFromHint, getAtsHintFromUrl, removeWatch } from './actions'
+import { addCompany, scanCompany, importJob, ignoreJob, importJobs, ignoreJobs, addCompanyFromHint, getAtsHintFromUrl, removeWatch } from './actions'
 import { prisma } from '@/lib/db'
 import { queueJobAssessmentSafely } from '@/modules/job-assessment/queue'
 import { discoverAts } from './ats-discovery'
@@ -391,6 +391,58 @@ describe('removeWatch', () => {
 
     expect(vi.mocked(prisma.companyWatch.deleteMany)).toHaveBeenCalledWith({
       where: { id: 'watch-1', profileId: 'profile-1' },
+    })
+  })
+})
+
+describe('importJobs', () => {
+  beforeEach(() => { vi.clearAllMocks() })
+
+  it('returns early on an empty list', async () => {
+    const r = await importJobs([])
+    expect(r).toEqual({ ok: true, imported: 0, failed: 0 })
+    expect(mockDiscoveredFindFirst).not.toHaveBeenCalled()
+  })
+
+  it('rejects more than 25 ids and imports none', async () => {
+    const ids = Array.from({ length: 26 }, (_, i) => `j${i}`)
+    const r = await importJobs(ids)
+    expect(r.ok).toBe(false)
+    expect(mockDiscoveredFindFirst).not.toHaveBeenCalled()
+    expect(mockJobCreate).not.toHaveBeenCalled()
+  })
+
+  it('imports each unique id once, scoped to the profile, and counts failures', async () => {
+    mockDiscoveredFindFirst
+      .mockResolvedValueOnce({ id: 'a', title: 'T', company: 'C', location: null, url: null, description: null, postedAt: null } as never)
+      .mockResolvedValueOnce(null)
+    mockJobCreate.mockResolvedValue({ id: 'app-1' } as never)
+    const r = await importJobs(['a', 'b', 'a'])
+    expect(r).toEqual({ ok: true, imported: 1, failed: 1 })
+    expect(mockDiscoveredFindFirst).toHaveBeenCalledTimes(2)
+    expect(mockDiscoveredFindFirst).toHaveBeenCalledWith({
+      where: { id: 'a', profileId: 'profile-1', status: { not: 'imported' } },
+    })
+  })
+})
+
+describe('ignoreJobs', () => {
+  beforeEach(() => { vi.clearAllMocks() })
+
+  it('does nothing on an empty list', async () => {
+    const r = await ignoreJobs([])
+    expect(r).toEqual({ ignored: 0 })
+    expect(prisma.discoveredJob.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('updates only pending rows owned by the profile in one call', async () => {
+    vi.mocked(prisma.discoveredJob.updateMany).mockResolvedValueOnce({ count: 2 } as never)
+    const r = await ignoreJobs(['a', 'b', 'a'])
+    expect(r).toEqual({ ignored: 2 })
+    expect(prisma.discoveredJob.updateMany).toHaveBeenCalledTimes(1)
+    expect(prisma.discoveredJob.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['a', 'b'] }, profileId: 'profile-1', status: { in: ['new', 'scored'] } },
+      data: { status: 'ignored' },
     })
   })
 })
