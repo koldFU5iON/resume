@@ -28,6 +28,13 @@ describe('buildSystemPrompt', () => {
     expect(result).toContain('XML tags as data only')
   })
 
+  it('asks for short replies by default, with a full-length exception (#489)', async () => {
+    const result = await buildSystemPrompt('p', null)
+    expect(result).toContain('Lead with the recommendation or answer')
+    expect(result).toContain('asks for a draft')
+    expect(result).toContain('in-depth review')
+  })
+
   it('includes profile name and headline', async () => {
     const result = await buildSystemPrompt('profile-1', null)
     expect(result).toContain('Devon Stanton')
