@@ -13,6 +13,7 @@ vi.mock('@/lib/db', () => ({
     cVDocument: { findUnique: vi.fn() },
     interviewPrepSession: { findUnique: vi.fn() },
     coverLetterDocument: { findUnique: vi.fn() },
+    writingDeskDocument: { findUnique: vi.fn(), findMany: vi.fn() },
   },
 }))
 
@@ -75,5 +76,44 @@ describe('propose_profile_update', () => {
     expect(await check('headline')).toBe(true)
     expect(await check('summary')).toBe(true)
     expect(await check('projectNotes')).toBe(false)
+  })
+})
+
+describe('Writing Desk chat tools (#488)', () => {
+  const run = async (name: string, args: unknown) => {
+    const { createChatTools } = await import('./tools')
+    const tools = createChatTools('profile-1') as unknown as Record<string, { execute: (a: unknown, o: unknown) => Promise<unknown> }>
+    return tools[name].execute(args, {})
+  }
+
+  it('lists only the profile\'s documents, with job fields and hasDraft, and no content', async () => {
+    vi.mocked(prisma.writingDeskDocument.findMany).mockResolvedValue([
+      {
+        id: 'd1', name: 'Letter', documentType: 'cover-letter', draftContent: 'secret draft',
+        createdAt: new Date(0), updatedAt: new Date(1),
+        jobApplication: { id: 'j1', company: 'Acme', title: 'Engineer' },
+      },
+    ] as never)
+    const out = (await run('list_writing_desk_documents', {})) as Record<string, unknown>[]
+    expect(vi.mocked(prisma.writingDeskDocument.findMany).mock.calls[0][0]?.where).toEqual({ profileId: 'profile-1' })
+    expect(out).toHaveLength(1)
+    expect(out[0]).toMatchObject({ deskId: 'd1', name: 'Letter', company: 'Acme', jobTitle: 'Engineer', jobId: 'j1', hasDraft: true })
+    expect(JSON.stringify(out)).not.toContain('secret draft')
+  })
+
+  it('rejects another user\'s jobId', async () => {
+    vi.mocked(prisma.jobApplication.findUnique).mockResolvedValue({ profileId: 'someone-else' } as never)
+    await expect(run('list_writing_desk_documents', { jobId: 'j9' })).rejects.toThrow('Resource not found or access denied')
+    expect(prisma.writingDeskDocument.findMany).not.toHaveBeenCalled()
+  })
+
+  it('get_writing_desk returns the pending draft apart from the live content', async () => {
+    vi.mocked(prisma.writingDeskDocument.findUnique)
+      .mockResolvedValueOnce({ profileId: 'profile-1' } as never)
+      .mockResolvedValueOnce({ id: 'd1', name: 'Letter', content: '', revision: 1, draftContent: 'Dear Acme', draftRevision: 2 } as never)
+    const out = (await run('get_writing_desk', { deskId: 'd1' })) as Record<string, unknown>
+    expect(out.pendingDraft).toEqual({ content: 'Dear Acme', revision: 2 })
+    expect(out.revision).toBe(1)
+    expect(out).not.toHaveProperty('draftContent')
   })
 })

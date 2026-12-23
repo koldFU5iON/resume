@@ -120,6 +120,8 @@ Elsewhere:
   - **Buttons:** "Write my cover letter" and "Suggest different angles" (fresh angles; the waiting run is superseded).
 - **View logic** (no React, unit-tested) lives in `src/app/dashboard/job-applications/_components/cover-letter-view.ts`: the two POSTs, the picker's request body, the poll signature, the steps and the coach message.
 
+The chat assistant finds Writing Desk documents with `list_writing_desk_documents` (metadata only; `get_job_application` also lists a job's `deskId`s), and `get_writing_desk` returns a pending draft as `pendingDraft`.
+
 ## Next (#469)
 
 The old cover letter editor goes read-only (with a copy to the writing desk, as old CVs did) and its coach tools (`list_cover_letters`, `get_cover_letter`, `propose_cover_letter_update`, `propose_cover_letter_section_update`) are removed.

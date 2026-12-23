@@ -169,6 +169,48 @@ export async function listWritingDeskDocuments(
   }))
 }
 
+export interface WritingDeskAssistantListing {
+  id: string
+  name: string
+  documentType: WritingDeskDocumentType | null
+  hasDraft: boolean
+  createdAt: Date
+  updatedAt: Date
+  job: { id: string; company: string | null; title: string } | null
+}
+
+const ASSISTANT_LIST_LIMIT = 100
+
+/**
+ * The profile's documents for the chat assistant, metadata only (no content):
+ * one job's, primary first, or all of them, most recently updated first.
+ */
+export async function listWritingDeskDocumentsForAssistant(
+  profileId: string,
+  jobApplicationId?: string,
+): Promise<WritingDeskAssistantListing[]> {
+  const docs = await prisma.writingDeskDocument.findMany({
+    where: jobApplicationId ? { profileId, jobApplicationId } : { profileId },
+    orderBy: jobApplicationId ? WRITING_DESK_DOCUMENT_ORDER : [{ updatedAt: "desc" }, { id: "desc" }],
+    take: ASSISTANT_LIST_LIMIT,
+    select: {
+      id: true,
+      name: true,
+      documentType: true,
+      draftContent: true,
+      createdAt: true,
+      updatedAt: true,
+      jobApplication: { select: { id: true, company: true, title: true } },
+    },
+  })
+  return docs.map(({ draftContent, documentType, jobApplication, ...doc }) => ({
+    ...doc,
+    documentType: parseWritingDeskDocumentType(documentType),
+    hasDraft: draftContent !== null,
+    job: jobApplication,
+  }))
+}
+
 /**
  * The document a merged export pairs with one of the given type (#490): the
  * job's most recently updated document of the other type that has saved text.

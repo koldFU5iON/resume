@@ -11,6 +11,7 @@ import { getPrimaryWritingDeskId } from "@/modules/writing-desk/documents"
 import { getMasterCvDeskView, getWritingDeskDocument } from "@/modules/writing-desk/queries"
 import { GET as legacyGET } from "./[jobId]/pdf/route"
 import { GET as masterCvGET } from "./master-cv/pdf/route"
+import { renderToBuffer } from "@react-pdf/renderer"
 import { requireProfile } from "@/lib/session"
 import { GET as documentGET } from "./[jobId]/documents/[documentId]/pdf/route"
 
@@ -34,6 +35,29 @@ describe("PDF export by document id", () => {
     expect(getWritingDeskDocument).toHaveBeenCalledWith("profile-1", "job-1", "desk-b")
     expect(res.status).toBe(200)
     expect(res.headers.get("Content-Disposition")).toBe('attachment; filename="Devon-Stanton_CV-short-Lead-PM.pdf"')
+  })
+
+  it("exports a cover letter, named after the document and the job", async () => {
+    vi.mocked(getWritingDeskDocument).mockResolvedValue({ ...desk("Cover letter"), documentType: "cover-letter" } as never)
+
+    const res = await documentGET(request, { params: Promise.resolve({ jobId: "job-1", documentId: "desk-b" }) })
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get("Content-Type")).toBe("application/pdf")
+    expect(res.headers.get("Content-Disposition")).toBe('attachment; filename="Devon-Stanton_Cover-letter-Lead-PM.pdf"')
+  })
+
+  it("answers a render failure with a 500 JSON error instead of throwing", async () => {
+    vi.mocked(getWritingDeskDocument).mockResolvedValue(desk("CV") as never)
+    vi.mocked(renderToBuffer).mockRejectedValueOnce(new Error("boom"))
+    const log = vi.spyOn(console, "error").mockImplementation(() => {})
+
+    const res = await documentGET(request, { params: Promise.resolve({ jobId: "job-1", documentId: "desk-b" }) })
+
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: "Couldn't create the PDF for this document." })
+    expect(log).toHaveBeenCalled()
+    log.mockRestore()
   })
 
   it("is 404 for another profile's document or another job's", async () => {
