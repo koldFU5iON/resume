@@ -33,6 +33,7 @@ import { AvailableBlocks } from "./available-blocks"
 import { CopyButton, type CopyFormat } from "./copy-button"
 import { DeleteDocumentDialog } from "./delete-document-dialog"
 import { DraftReview } from "./draft-review"
+import { downloadPdf } from "./download-pdf"
 import { ExportMenu } from "./export-menu"
 import { ExternalCvPrompt } from "./external-cv-prompt"
 import { RenameDocumentDialog } from "./rename-document-dialog"
@@ -240,7 +241,12 @@ export function WritingDesk({
 
   async function exportPdf() {
     if (!(await settleForExport())) return
-    window.open(job ? writingDeskPdfHref(job.id, desk.id) : MASTER_CV_PDF_HREF, "_blank")
+    const failed = "Couldn't create the PDF. Try again."
+    try {
+      await downloadPdf(job ? writingDeskPdfHref(job.id, desk.id) : MASTER_CV_PDF_HREF, { failed, fallbackName: "document.pdf" })
+    } catch {
+      toast.error(failed)
+    }
   }
 
   /**
