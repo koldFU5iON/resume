@@ -1,5 +1,5 @@
 import { Document, Link, Page, StyleSheet, Text, View } from "@react-pdf/renderer"
-import "@/lib/pdf-fonts"
+import { PDF_MONO_STACK, PDF_SANS_STACK, pdfText } from "@/lib/pdf-fonts"
 import type { ReactNode } from "react"
 import type { List, ListItem, PhrasingContent, RootContent, Table } from "mdast"
 import { parseWritingDeskDocument } from "@/modules/writing-desk/blocks/parse"
@@ -17,7 +17,7 @@ const MUTED = "#4A4A4A"
 const ACCENT = "#B8862E"
 
 const styles = StyleSheet.create({
-  page: { fontFamily: "PdfSans", color: INK },
+  page: { fontFamily: PDF_SANS_STACK, color: INK },
   cvPage: {
     fontSize: 10.5,
     lineHeight: 1.42,
@@ -46,14 +46,14 @@ const styles = StyleSheet.create({
     paddingBottom: 7,
     marginBottom: 12,
   },
-  name: { fontFamily: "PdfSans", fontWeight: "bold", fontSize: 20, lineHeight: 1.1 },
+  name: { fontFamily: PDF_SANS_STACK, fontWeight: "bold", fontSize: 20, lineHeight: 1.1 },
   role: { fontSize: 11.5, marginTop: 2 },
-  tagline: { fontFamily: "PdfSans", fontWeight: "bold", fontSize: 10.5, marginTop: 1 },
+  tagline: { fontFamily: PDF_SANS_STACK, fontWeight: "bold", fontSize: 10.5, marginTop: 1 },
   contact: { fontSize: 9.5, color: MUTED, marginTop: 4 },
-  heading1: { fontFamily: "PdfSans", fontWeight: "bold", fontSize: 20, lineHeight: 1.15, marginBottom: 8 },
-  heading2: { fontFamily: "PdfSans", fontWeight: "bold", fontSize: 16, lineHeight: 1.2, marginTop: 8, marginBottom: 6 },
-  heading3: { fontFamily: "PdfSans", fontWeight: "bold", fontSize: 12.5, marginTop: 6, marginBottom: 4 },
-  headingSmall: { fontFamily: "PdfSans", fontWeight: "bold", fontSize: 11, marginTop: 5, marginBottom: 3 },
+  heading1: { fontFamily: PDF_SANS_STACK, fontWeight: "bold", fontSize: 20, lineHeight: 1.15, marginBottom: 8 },
+  heading2: { fontFamily: PDF_SANS_STACK, fontWeight: "bold", fontSize: 16, lineHeight: 1.2, marginTop: 8, marginBottom: 6 },
+  heading3: { fontFamily: PDF_SANS_STACK, fontWeight: "bold", fontSize: 12.5, marginTop: 6, marginBottom: 4 },
+  headingSmall: { fontFamily: PDF_SANS_STACK, fontWeight: "bold", fontSize: 11, marginTop: 5, marginBottom: 3 },
   sectionHeadingWrap: {
     borderBottomWidth: 1,
     borderBottomColor: ACCENT,
@@ -62,12 +62,12 @@ const styles = StyleSheet.create({
     marginBottom: 5,
   },
   sectionHeadingText: {
-    fontFamily: "PdfSans", fontWeight: "bold",
+    fontFamily: PDF_SANS_STACK, fontWeight: "bold",
     fontSize: 9.5,
     letterSpacing: 0.6,
     textTransform: "uppercase",
   },
-  cvRole: { fontFamily: "PdfSans", fontWeight: "bold", fontSize: 11, marginTop: 5, marginBottom: 2 },
+  cvRole: { fontFamily: PDF_SANS_STACK, fontWeight: "bold", fontSize: 11, marginTop: 5, marginBottom: 2 },
   paragraph: { marginBottom: 6 },
   compactParagraph: { marginBottom: 2 },
   list: { marginBottom: 6 },
@@ -80,14 +80,14 @@ const styles = StyleSheet.create({
   marker: { width: 12, color: "#333333" },
   listText: { flex: 1 },
   nestedList: { marginTop: 2, marginLeft: 12 },
-  bold: { fontFamily: "PdfSans", fontWeight: "bold" },
-  italic: { fontFamily: "PdfSans", fontStyle: "italic" },
+  bold: { fontFamily: PDF_SANS_STACK, fontWeight: "bold" },
+  italic: { fontFamily: PDF_SANS_STACK, fontStyle: "italic" },
   strike: { textDecoration: "line-through" },
-  inlineCode: { fontFamily: "PdfMono", fontSize: 9 },
+  inlineCode: { fontFamily: PDF_MONO_STACK, fontSize: 9 },
   link: { color: ACCENT, textDecoration: "none" },
   hr: { borderBottomWidth: 1, borderBottomColor: ACCENT, marginVertical: 8 },
   code: {
-    fontFamily: "PdfMono",
+    fontFamily: PDF_MONO_STACK,
     fontSize: 8.5,
     lineHeight: 1.35,
     backgroundColor: "#F3F1ED",
@@ -99,7 +99,7 @@ const styles = StyleSheet.create({
   tableRow: { flexDirection: "row" },
   tableHeader: { backgroundColor: "#F3F1ED" },
   tableCell: { flex: 1, borderRightWidth: 1, borderBottomWidth: 1, borderColor: "#C8C3B8", padding: 4 },
-  tableHeaderText: { fontFamily: "PdfSans", fontWeight: "bold" },
+  tableHeaderText: { fontFamily: PDF_SANS_STACK, fontWeight: "bold" },
 })
 
 function isSafeHref(href: string): boolean {
@@ -137,6 +137,14 @@ function Inline({ nodes }: { nodes: PhrasingContent[] }) {
           : null
     }
   })}</>
+}
+
+// Swaps out characters the fonts lack, in place. Link targets are left alone.
+function makePrintable(node: object) {
+  const text = node as { value?: unknown; alt?: unknown; children?: object[] }
+  if (typeof text.value === "string") text.value = pdfText(text.value)
+  if (typeof text.alt === "string") text.alt = pdfText(text.alt)
+  text.children?.forEach(makePrintable)
 }
 
 function plainText(node: unknown): string {
@@ -405,6 +413,7 @@ export function WritingDeskPDFDocument({
   documentType?: WritingDeskDocumentType | null
 }) {
   const document = parseWritingDeskDocument(markdown)
+  makePrintable(document)
   const profile = profileForDocumentType(documentType ?? null)
 
   return (
