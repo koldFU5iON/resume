@@ -47,4 +47,17 @@ describe("PDF fonts", () => {
       expect(out).toContain("Name\nHello team here.\nDear team,\nSecond paragraph")
     }
   })
+
+  it("keeps both lines of a stacked sign-off in a cover letter, render after render", async () => {
+    const markdown = "Dear team,\n\nI would like to apply.\n\nKind regards,\nDevon"
+    for (let render = 0; render < 2; render++) {
+      const { text: out } = await pdfText(WritingDeskPDFDocument({ markdown, documentType: "cover-letter" }))
+      expect(out).toContain("Kind regards,\nDevon")
+    }
+  })
+
+  it("keeps both lines of a stacked sign-off in a legacy cover-letter PDF", async () => {
+    const { text: out } = await pdfText(CoverLetterPDFDocument({ content: "Kind regards,\nDevon" }))
+    expect(out).toContain("Kind regards,\nDevon")
+  })
 })
