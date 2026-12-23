@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 vi.mock("@/lib/session", () => ({ requireProfile: vi.fn().mockResolvedValue({ profile: { id: "profile-1", name: "Devon Stanton" } }) }))
 vi.mock("@/modules/writing-desk/queries", () => ({ getWritingDeskDocument: vi.fn(), getMergedExportPartner: vi.fn() }))
 vi.mock("@/modules/writing-desk/merge-pdfs", () => ({ mergePdfs: vi.fn() }))
-vi.mock("@react-pdf/renderer", () => ({ Font: { register: vi.fn(), getRegisteredFonts: () => ({}) }, renderToBuffer: vi.fn() }))
+vi.mock("@react-pdf/renderer", () => ({ Font: { register: vi.fn(), getRegisteredFonts: () => ({}), load: vi.fn(), getFont: () => ({ data: { hasGlyphForCodePoint: () => true } }) }, renderToBuffer: vi.fn() }))
 vi.mock("@/app/components/writing-desk-pdf-document", () => ({ WritingDeskPDFDocument: () => null }))
 
 import type { ReactElement } from "react"

@@ -1,5 +1,5 @@
 import { Document, Page, View, Text, Link, StyleSheet } from '@react-pdf/renderer'
-import "@/lib/pdf-fonts"
+import { PDF_SANS_STACK, pdfText } from '@/lib/pdf-fonts'
 import type { CVWithMeta } from '@/modules/cv/types'
 import type { CVSection, HeaderData, ExperienceData, EducationData, CertificationData, LanguagesData, CustomData } from '@/modules/cv/schema'
 import { parseInlineMarkdown } from '@/modules/cv/inline-markdown'
@@ -23,7 +23,7 @@ const AMBER = '#B8862E'
 // Type scale: 10.5pt body, 10pt secondary (labels/dates/titles), 9.5pt micro (headings/contact)
 const s = StyleSheet.create({
   page: {
-    fontFamily: 'PdfSans',
+    fontFamily: PDF_SANS_STACK,
     fontSize: 10.5,
     color: CHARCOAL,
     paddingTop: '14mm',
@@ -40,7 +40,7 @@ const s = StyleSheet.create({
   },
   name: {
     fontSize: 20,
-    fontFamily: 'PdfSans', fontWeight: 'bold',
+    fontFamily: PDF_SANS_STACK, fontWeight: 'bold',
     color: CHARCOAL,
     lineHeight: 1.1,
   },
@@ -50,7 +50,7 @@ const s = StyleSheet.create({
   },
   subheadline: {
     fontSize: 10.5,
-    fontFamily: 'PdfSans', fontWeight: 'bold',
+    fontFamily: PDF_SANS_STACK, fontWeight: 'bold',
     marginTop: 1,
   },
   contact: {
@@ -73,7 +73,7 @@ const s = StyleSheet.create({
   },
   sectionHeadingText: {
     fontSize: 9.5,
-    fontFamily: 'PdfSans', fontWeight: 'bold',
+    fontFamily: PDF_SANS_STACK, fontWeight: 'bold',
     color: CHARCOAL,
     letterSpacing: 0.6,
   },
@@ -82,14 +82,14 @@ const s = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'flex-start',
   },
-  bold: { fontFamily: 'PdfSans', fontWeight: 'bold' },
-  italic: { fontFamily: 'PdfSans', fontStyle: 'italic' },
+  bold: { fontFamily: PDF_SANS_STACK, fontWeight: 'bold' },
+  italic: { fontFamily: PDF_SANS_STACK, fontStyle: 'italic' },
   link: { color: AMBER, textDecoration: 'none' },
   // Secondary: dates, locations — intentionally smaller than body
   meta: { fontSize: 10, color: '#111111' },
   metaRight: { fontSize: 10, color: '#111111', flexShrink: 0, textAlign: 'right' },
   // Role titles within a job — semibold anchor line, mirrors .cv-role-title
-  role: { fontFamily: 'PdfSans', fontWeight: 'bold', fontSize: 10, marginTop: 1 },
+  role: { fontFamily: PDF_SANS_STACK, fontWeight: 'bold', fontSize: 10, marginTop: 1 },
   // Annotation under the titles line — explains promotions/title changes
   subtitle: { fontSize: 10, fontStyle: 'italic', color: '#444444', marginTop: 1 },
   jobEnd: { marginBottom: 10 },
@@ -254,8 +254,18 @@ function SectionBody({ section }: { section: CVSection }) {
   }
 }
 
+// Every string in the section data, with characters the fonts lack swapped out.
+function printable<T>(data: T): T {
+  if (typeof data === 'string') return pdfText(data) as T
+  if (Array.isArray(data)) return data.map(printable) as T
+  if (data && typeof data === 'object') {
+    return Object.fromEntries(Object.entries(data).map(([key, value]) => [key, printable(value)])) as T
+  }
+  return data
+}
+
 export function CVPDFDocument({ cv }: { cv: CVWithMeta }) {
-  const visibleSections = cv.content.sections.filter(sec => sec.visible)
+  const visibleSections = printable(cv.content.sections.filter(sec => sec.visible))
   const header = visibleSections.find(sec => sec.type === 'header')
   const body = visibleSections.filter(sec => sec.type !== 'header')
   const seenTypes = new Set<string>()

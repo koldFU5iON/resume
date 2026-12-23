@@ -1,12 +1,12 @@
 import { Document, Page, View, Text, StyleSheet } from '@react-pdf/renderer'
-import "@/lib/pdf-fonts"
+import { PDF_SANS_STACK, pdfText } from '@/lib/pdf-fonts'
 
 const CHARCOAL = '#2D2D2D'
 const AMBER = '#B8862E'
 
 const s = StyleSheet.create({
   page: {
-    fontFamily: 'PdfSans',
+    fontFamily: PDF_SANS_STACK,
     fontSize: 10.5,
     color: CHARCOAL,
     paddingTop: '14mm',
@@ -17,13 +17,13 @@ const s = StyleSheet.create({
   },
   h1: {
     fontSize: 20,
-    fontFamily: 'PdfSans', fontWeight: 'bold',
+    fontFamily: PDF_SANS_STACK, fontWeight: 'bold',
     color: CHARCOAL,
     lineHeight: 1.1,
     marginBottom: 2,
   },
   bold: {
-    fontFamily: 'PdfSans', fontWeight: 'bold',
+    fontFamily: PDF_SANS_STACK, fontWeight: 'bold',
     fontSize: 10.5,
     marginBottom: 1,
   },
@@ -94,7 +94,7 @@ export function CoverLetterPDFDocument({
   content: string
   filename?: string
 }) {
-  const tokens = parseMarkdown(content)
+  const tokens = parseMarkdown(pdfText(content))
 
   return (
     <Document>

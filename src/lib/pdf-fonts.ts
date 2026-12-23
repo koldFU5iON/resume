@@ -9,6 +9,12 @@ import { Font, renderToBuffer, type DocumentProps } from "@react-pdf/renderer"
 export const PDF_SANS = "PdfSans"
 export const PDF_MONO = "PdfMono"
 
+// Styles use these lists, not a single family: a character the first font lacks
+// is drawn from the second. The mono font has arrows, maths signs and box
+// drawing that the sans one does not.
+export const PDF_SANS_STACK = [PDF_SANS, PDF_MONO]
+export const PDF_MONO_STACK = [PDF_MONO, PDF_SANS]
+
 const fontPath = (file: string) => path.join(process.cwd(), "src/assets/fonts", file)
 
 export const PDF_FONT_FILES = [
@@ -33,7 +39,51 @@ export function registerPdfFonts() {
       { src: fontPath("NotoSans-BoldItalic.ttf"), fontWeight: 700, fontStyle: "italic" },
     ],
   })
-  Font.register({ family: PDF_MONO, src: fontPath("NotoSansMono-Regular.ttf") })
+  // There is no italic mono file, so code inside italics stays upright.
+  Font.register({
+    family: PDF_MONO,
+    fonts: [
+      { src: fontPath("NotoSansMono-Regular.ttf") },
+      { src: fontPath("NotoSansMono-Regular.ttf"), fontStyle: "italic" },
+    ],
+  })
+}
+
+// A character neither font has would be printed as an unrelated symbol, so
+// pdfText swaps it for a near equivalent or a visible box. Emoji and CJK need
+// more font files to print as themselves.
+const SUBSTITUTES: Record<string, string> = { "✓": "√", "✔": "√", "✅": "√", "✗": "×", "✘": "×", "❌": "×", "★": "*", "☆": "*", "➜": "→", "\t": "    " }
+const MISSING = "□"
+const INVISIBLE = /[\r\u200b-\u200d\u2060\ufe00-\ufe0f\ufeff]/g
+const graphemes = new Intl.Segmenter()
+
+let hasGlyph: ((codePoint: number) => boolean) | null = null
+
+async function readGlyphCoverage() {
+  const fonts = await Promise.all(
+    [PDF_SANS, PDF_MONO].map(async (fontFamily) => {
+      await Font.load({ fontFamily })
+      return Font.getFont({ fontFamily })!.data!
+    }),
+  )
+  hasGlyph = (codePoint) => fonts.some((font) => font.hasGlyphForCodePoint(codePoint))
+}
+
+/**
+ * Text as the PDF fonts can print it. Every document passes its content through
+ * this while renderPdfBuffer renders it, so documents go in as elements (JSX):
+ * one called as a function runs before the fonts are loaded and is not checked.
+ */
+export function pdfText(value: string): string {
+  const supported = (text: string) => [...text].every((c) => c === "\n" || hasGlyph!(c.codePointAt(0)!))
+  if (!hasGlyph || supported(value)) return value
+  return Array.from(graphemes.segment(value), ({ segment }) => {
+    if (segment === "\r\n") return "\n"
+    if (supported(segment)) return segment
+    const visible = segment.replace(INVISIBLE, "")
+    const text = SUBSTITUTES[visible] ?? visible
+    return supported(text) ? text : MISSING
+  }).join("")
 }
 
 // A parsed font is cached on its source and reused by every later render, and
@@ -57,9 +107,10 @@ function resetPdfFonts() {
 }
 
 export function renderPdfBuffer(element: ReactElement<DocumentProps>): Promise<Buffer> {
-  const run = queue.then(() => {
+  const run = queue.then(async () => {
     registerPdfFonts()
     resetPdfFonts()
+    await readGlyphCoverage()
     return renderToBuffer(element)
   })
   queue = run.catch(() => undefined)
