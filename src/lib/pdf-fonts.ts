@@ -43,8 +43,12 @@ export function registerPdfFonts() {
 // mid-flight.
 let queue: Promise<unknown> = Promise.resolve()
 
+// Only our own families are reset. The built-in Helvetica is the layout
+// engine's fallback for characters Noto has no glyph for, line breaks among
+// them, and nothing reloads it once cleared.
 function resetPdfFonts() {
-  for (const family of Object.values(Font.getRegisteredFonts())) {
+  for (const [name, family] of Object.entries(Font.getRegisteredFonts())) {
+    if (name !== PDF_SANS && name !== PDF_MONO) continue
     for (const source of family.sources) {
       source.data = null
       source.loadResultPromise = null
