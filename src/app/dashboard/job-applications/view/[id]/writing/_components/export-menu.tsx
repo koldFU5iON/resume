@@ -6,6 +6,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { writingDeskMergedPdfHref } from "@/modules/jobs/workspace-nav"
+import { downloadPdf } from "./download-pdf"
 
 const FAILED = "Couldn't create the merged PDF. Try again, or export each document on its own."
 
@@ -25,7 +26,7 @@ export function ExportMenu({ jobId, documentId, partnerName, onExport, settle }:
     setMerging(true)
     try {
       if (!(await settle())) return
-      await download(writingDeskMergedPdfHref(jobId, documentId))
+      await downloadPdf(writingDeskMergedPdfHref(jobId, documentId), { failed: FAILED, fallbackName: "cover-letter-and-cv.pdf" })
     } catch {
       toast.error(FAILED)
     } finally {
@@ -51,23 +52,4 @@ export function ExportMenu({ jobId, documentId, partnerName, onExport, settle }:
       </DropdownMenuContent>
     </DropdownMenu>
   )
-}
-
-/** Fetched rather than opened, so a failure is a toast instead of a page of JSON. */
-async function download(href: string) {
-  const response = await fetch(href)
-  if (!response.ok || !response.headers.get("Content-Type")?.startsWith("application/pdf")) {
-    const body = await response.json().catch(() => null) as { error?: unknown } | null
-    toast.error(typeof body?.error === "string" ? body.error : FAILED)
-    return
-  }
-  const url = URL.createObjectURL(await response.blob())
-  const link = document.createElement("a")
-  link.href = url
-  link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] ?? "cover-letter-and-cv.pdf"
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  // Revoked on a later tick, so the browser has started the download.
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

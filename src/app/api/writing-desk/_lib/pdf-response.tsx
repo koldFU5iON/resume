@@ -35,7 +35,14 @@ export async function renderDeskPdf(desk: WritingDeskWithJob): Promise<{ buffer:
 async function pdfOf(ownerName: string, desk: WritingDeskWithJob | null): Promise<NextResponse> {
   if (!desk) return NextResponse.json({ error: "Not found" }, { status: 404 })
 
-  const { buffer, title } = await renderDeskPdf(desk)
+  let rendered: Awaited<ReturnType<typeof renderDeskPdf>>
+  try {
+    rendered = await renderDeskPdf(desk)
+  } catch (error) {
+    console.error("Writing desk PDF render failed", { documentId: desk.id, documentType: desk.documentType, error })
+    return NextResponse.json({ error: "Couldn't create the PDF for this document." }, { status: 500 })
+  }
+  const { buffer, title } = rendered
 
   return new NextResponse(Buffer.from(buffer), {
     headers: {
