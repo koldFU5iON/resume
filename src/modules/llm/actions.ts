@@ -7,7 +7,7 @@ import { requireProfile } from '@/lib/session'
 import { encrypt, decrypt } from '@/lib/encryption'
 import { SUPPORTED_PROVIDERS } from './client'
 import { fetchProviderModels, type ProviderModel } from './models'
-import { availableModelIds, isConfigurableRole, normalizeModelRoleChoices, type ConfigurableRole } from './roles'
+import { availableModelIds, isConfigurableRole, normalizeModelRoleChoices, resolveChatModel, type ConfigurableRole } from './roles'
 
 export type SaveLLMApiKeyInput = {
   provider: string
@@ -157,17 +157,27 @@ export async function saveChatModel(model: string): Promise<void> {
 export async function getChatSettings(): Promise<{
   chatModel: string | null
   llmModel: string
+  /** The model a coach turn runs on; see resolveChatModel. */
+  effectiveModel: string
   availableModels: { id: string; name: string }[] | null
   configured: boolean
 }> {
   const { profile } = await requireProfile()
   const settings = await prisma.userSettings.findUnique({
     where: { profileId: profile.id },
-    select: { chatModel: true, llmModel: true, availableModels: true, llmApiKey: true },
+    select: { llmProvider: true, chatModel: true, llmModel: true, availableModels: true, llmApiKey: true },
   })
+  const chatModel = settings?.chatModel ?? null
+  const llmModel = settings?.llmModel ?? 'claude-sonnet-4-5-20251001'
   return {
-    chatModel: settings?.chatModel ?? null,
-    llmModel: settings?.llmModel ?? 'claude-sonnet-4-5-20251001',
+    chatModel,
+    llmModel,
+    effectiveModel: resolveChatModel({
+      provider: settings?.llmProvider ?? '',
+      chatModel,
+      defaultModel: llmModel,
+      availableModels: availableModelIds(settings?.availableModels),
+    }),
     availableModels: (settings?.availableModels as { id: string; name: string }[] | null) ?? null,
     configured: !!settings?.llmApiKey,
   }
