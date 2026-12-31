@@ -1,4 +1,5 @@
 import TurndownService from 'turndown'
+import type { ProviderOutage } from '@/modules/llm/errors'
 
 export type ExtractedJob = {
   title?: string
@@ -12,7 +13,7 @@ export type ExtractedJob = {
 
 export type ExtractionResult =
   | { ok: true; data: ExtractedJob }
-  | { ok: false; error: string; timedOut?: true }
+  | { ok: false; error: string; timedOut?: true; outage?: ProviderOutage }
 
 export const td = new TurndownService({ headingStyle: 'atx', bulletListMarker: '-' })
 td.remove(['script', 'style', 'noscript'])

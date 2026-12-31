@@ -10,6 +10,7 @@ import {
   NoContentGeneratedError,
   NoObjectGeneratedError,
   NoSuchModelError,
+  RetryError,
   TypeValidationError,
 } from 'ai'
 
@@ -57,6 +58,9 @@ function issuePaths(issues: unknown): string[] | undefined {
 
 export function normalizeLLMError(err: unknown, opts: NormalizeLLMErrorOptions = {}): LLMError {
   if (err instanceof LLMError) return err
+
+  // The SDK wraps a retried failure (429, 5xx); the last attempt says what went wrong.
+  if (err instanceof RetryError) return normalizeLLMError(err.lastError, opts)
 
   if (err instanceof LoadAPIKeyError || err instanceof LoadSettingError) {
     // Shouldn't normally hit this — resolveConfig() raises 'not_configured'
@@ -118,4 +122,26 @@ export function normalizeLLMError(err: unknown, opts: NormalizeLLMErrorOptions =
     'unknown',
     err,
   )
+}
+
+export type ProviderOutage = 'quota' | 'rate_limit' | 'unavailable'
+
+/** How providers word an exhausted balance or spend limit; some send it as a 400. */
+const QUOTA_PATTERN = /credit balance is too low|insufficient_quota|billing_error|exceeded your current quota|specified API usage limits/i
+
+/**
+ * Whether the failure means the user's provider can't serve requests for now
+ * (out of credit, rate limited or down). Null for everything a re-run can't be
+ * expected to outlast or that the user has to fix, such as a rejected key.
+ */
+export function providerOutage(err: LLMError): ProviderOutage | null {
+  if (err.kind !== 'rate_limit' && err.kind !== 'unavailable' && err.kind !== 'unknown') return null
+  const cause = err.cause
+  if (
+    cause instanceof APICallError &&
+    (cause.statusCode === 402 || QUOTA_PATTERN.test(`${cause.message} ${cause.responseBody ?? ''}`))
+  ) {
+    return 'quota'
+  }
+  return err.kind === 'unknown' ? null : err.kind
 }

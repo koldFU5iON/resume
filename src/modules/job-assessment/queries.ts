@@ -38,6 +38,8 @@ export interface AssessmentView {
   notes: string[]
   /** Weakest Jev confidence (0–1) behind the score (signals.combine.breakdown.confidence). Display only; null on older runs. */
   confidence: number | null
+  /** The AI provider was unavailable, so the job's own requirements weren't checked (signals.combine.limited). */
+  limited: boolean
   /** Fields the run filled in from the job page (JobAssessment.enrichedFields). */
   enrichedFields: string[]
   /** The truncated job description was replaced with the full text from the job page. */
@@ -124,7 +126,7 @@ function parseNotes(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((n): n is string => typeof n === 'string') : []
 }
 
-export function toAssessmentView(row: AssessmentRow, now: Date = new Date(), notes: unknown = null, confidence: unknown = null): AssessmentView {
+export function toAssessmentView(row: AssessmentRow, now: Date = new Date(), notes: unknown = null, confidence: unknown = null, limited: unknown = null): AssessmentView {
   const view: AssessmentView = {
     id: row.id,
     jobId: row.jobApplicationId,
@@ -138,6 +140,7 @@ export function toAssessmentView(row: AssessmentRow, now: Date = new Date(), not
     unsettled: row.unsettled,
     notes: parseNotes(notes),
     confidence: typeof confidence === 'number' && confidence >= 0 && confidence <= 1 ? confidence : null,
+    limited: typeof limited === 'string',
     enrichedFields: row.enrichedFields,
     descriptionReplaced: row.enrichedFields.includes(REPLACED_DESCRIPTION),
     failureKind: (row.failureKind as FailureKind | null) ?? null,
@@ -154,19 +157,22 @@ export function toAssessmentView(row: AssessmentRow, now: Date = new Date(), not
   return view
 }
 
+type Extras = { notes: unknown; confidence: unknown; limited: unknown }
+
 /**
  * Notes live inside the `signals` JSON (signals.combine.notes), next to the
  * raw Jev answers. Reading only that path keeps the large `signals` blob out
  * of list loads (they re-run every 3 s while a run is in progress).
  */
-async function loadNotes(profileId: string, ids: readonly string[]): Promise<Map<string, { notes: unknown; confidence: unknown }>> {
+async function loadNotes(profileId: string, ids: readonly string[]): Promise<Map<string, Extras>> {
   if (ids.length === 0) return new Map()
-  const rows = await prisma.$queryRaw<{ id: string; notes: unknown; confidence: unknown }[]>`
+  const rows = await prisma.$queryRaw<({ id: string } & Extras)[]>`
     SELECT "id", "signals"->'combine'->'notes' AS "notes",
+      "signals"->'combine'->'limited' AS "limited",
       "signals"->'combine'->'breakdown'->'confidence' AS "confidence"
     FROM "JobAssessment"
     WHERE "profileId" = ${profileId} AND "status" = 'complete' AND "id" IN (${Prisma.join([...ids])})`
-  return new Map(rows.map((r) => [r.id, { notes: r.notes, confidence: r.confidence }]))
+  return new Map(rows.map((r) => [r.id, r]))
 }
 
 const completeIds = (rows: readonly { id: string; status: string }[]) =>
@@ -185,9 +191,10 @@ export async function getLatestAssessments(
   jobIds: readonly string[],
 ): Promise<Record<string, AssessmentView>> {
   if (jobIds.length === 0) return {}
-  const latest = await prisma.$queryRaw<{ id: string; notes: unknown; confidence: unknown }[]>`
+  const latest = await prisma.$queryRaw<({ id: string } & Extras)[]>`
     SELECT DISTINCT ON ("jobApplicationId") "id",
       CASE WHEN "status" = 'complete' THEN "signals"->'combine'->'notes' END AS "notes",
+      CASE WHEN "status" = 'complete' THEN "signals"->'combine'->'limited' END AS "limited",
       CASE WHEN "status" = 'complete' THEN "signals"->'combine'->'breakdown'->'confidence' END AS "confidence"
     FROM "JobAssessment"
     WHERE "profileId" = ${profileId} AND "jobApplicationId" IN (${Prisma.join([...jobIds])})
@@ -200,7 +207,10 @@ export async function getLatestAssessments(
   const extras = new Map(latest.map((r) => [r.id, r]))
   const now = new Date()
   const out: Record<string, AssessmentView> = {}
-  for (const row of rows) out[row.jobApplicationId] = toAssessmentView(row, now, extras.get(row.id)?.notes, extras.get(row.id)?.confidence)
+  for (const row of rows) {
+    const extra = extras.get(row.id)
+    out[row.jobApplicationId] = toAssessmentView(row, now, extra?.notes, extra?.confidence, extra?.limited)
+  }
   return out
 }
 
@@ -213,7 +223,7 @@ export async function getLatestAssessment(profileId: string, jobId: string): Pro
   })
   if (!row) return null
   const extras = (await loadNotes(profileId, completeIds([row]))).get(row.id)
-  return toAssessmentView(row, new Date(), extras?.notes, extras?.confidence)
+  return toAssessmentView(row, new Date(), extras?.notes, extras?.confidence, extras?.limited)
 }
 
 /**

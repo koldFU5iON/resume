@@ -98,7 +98,11 @@ export function createChatTools(profileId: string) {
             hasDraft: d.hasDraft,
           })),
           earlyAssessment: early?.status === 'complete'
-            ? { score: early.score, level: early.level, blocked: early.blocked, blockers: early.blockers.map(b => `${b.severity}: ${b.label}`), strengths: early.strengths, gaps: early.gaps }
+            ? {
+                score: early.score, level: early.level, blocked: early.blocked, blockers: early.blockers.map(b => `${b.severity}: ${b.label}`), strengths: early.strengths, gaps: early.gaps,
+                limited: early.limited,
+                ...(early.limited ? { note: "Limited triage: the job's specific requirements, years, location and work rights, and pay were not checked. Do not present them as checked." } : {}),
+              }
             : null,
         }
       },

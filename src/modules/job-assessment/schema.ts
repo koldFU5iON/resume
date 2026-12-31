@@ -116,6 +116,9 @@ export const JobFactsSchema = z.object({
 
 export type JobFacts = z.infer<typeof JobFactsSchema>
 
+/** Note on a limited run: the job's facts couldn't be read because the AI provider was unavailable. */
+export const LIMITED_NOTE = "Limited triage: the job's specific requirements, years, location and work rights, and pay were not checked"
+
 // ── Tuning constants (spec §4–§5) ───────────────────────────────────────────
 
 export type AssessmentLevel = 'weak' | 'consider' | 'pursue' | 'priority'

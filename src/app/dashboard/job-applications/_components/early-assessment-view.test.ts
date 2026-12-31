@@ -39,6 +39,7 @@ const view = (over: Partial<AssessmentView> = {}): AssessmentView => ({
   unsettled: [],
   notes: [],
   confidence: null,
+  limited: false,
   enrichedFields: [],
   descriptionReplaced: false,
   failureKind: null,
@@ -49,6 +50,21 @@ const view = (over: Partial<AssessmentView> = {}): AssessmentView => ({
   completedAt: null,
   createdAt: new Date('2026-11-10T12:00:00Z'),
   ...over,
+})
+
+describe('a limited assessment', () => {
+  it('says so on the pill, aria label and title', () => {
+    const v = view({ limited: true })
+    expect(earlyPillText(v)).toBe('7/10 · Limited')
+    expect(earlyPillText(view({ limited: true, blocked: true }))).toBe('Blocked · 7/10 · Limited')
+    expect(earlyAriaLabel(v)).toBe('7/10 · Limited early assessment: pursue. Click for details.')
+    expect(earlyPillTitle(v)).toBe('Early assessment: Pursue (limited triage)')
+  })
+
+  it('leaves a normal one unlabelled', () => {
+    expect(earlyPillText(view())).toBe('7/10')
+    expect(earlyPillTitle(view())).toBe('Early assessment: Pursue')
+  })
 })
 
 describe('isAssessmentInProgress', () => {
@@ -157,7 +173,7 @@ describe('formatProcessTime / footerLine', () => {
 
 describe('failureSummary', () => {
   it('has a plain line per kind', () => {
-    expect(failureSummary('verification')).toMatch(/too thin/)
+    expect(failureSummary('verification')).toMatch(/didn't pass the checks/)
     expect(failureSummary('daily_cap')).toMatch(/tomorrow/)
     expect(failureSummary(null)).toBeNull()
   })
