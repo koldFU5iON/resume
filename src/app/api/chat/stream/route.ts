@@ -8,7 +8,16 @@ import { buildSystemPrompt } from '@/modules/chat/context'
 import { createChatTools } from '@/modules/chat/tools'
 import { PageContextSchema } from '@/modules/chat/schema'
 
-export const maxDuration = 120
+export const maxDuration = 300
+
+// These OpenAI models refuse a request for more than 4096 output tokens.
+const SHORT_OUTPUT_MODELS = /^(?:gpt-3\.5|gpt-4(?:-(?:\d{4}|turbo|vision)|$)|gpt-4o-2024-05-13)/
+
+// A document proposal carries the whole document in its tool input (#479).
+function maxOutputTokensFor(contextType: string | undefined, model: string): number {
+  const isDocument = contextType === 'writing_desk' || contextType === 'cover_letter'
+  return isDocument && !SHORT_OUTPUT_MODELS.test(model) ? 16000 : 4096
+}
 
 export async function POST(request: Request) {
   let profileId: string
@@ -56,7 +65,7 @@ export async function POST(request: Request) {
     messages: modelMessages,
     tools: createChatTools(profileId),
     stopWhen: stepCountIs(5),
-    maxOutputTokens: 4096,
+    maxOutputTokens: maxOutputTokensFor(ctxParsed.data?.type, resolvedChat.model),
     // Anthropic-specific cost optimisations: cache the system prompt (~10% cost
     // on repeated turns) and auto-compact the conversation when it grows large,
     // keeping a synthesised brief instead of raw tool results.

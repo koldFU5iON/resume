@@ -49,6 +49,7 @@ import { updateCoverLetterContent, updateCoverLetterSection } from '@/modules/co
 import { updateWritingDeskContent } from '@/modules/writing-desk/actions'
 import { ProposalBoundary, ToolConfirmationCard } from './tool-confirmation-card'
 import { FeedbackSubmissionCard } from './feedback-submission-card'
+import { unfinishedProposal } from './unfinished-proposal'
 
 /** Proposal tools that were removed (#469); old conversations can still hold an unanswered one. */
 const RETIRED_WRITE_TOOLS = new Set(['propose_cv_update', 'propose_cv_section_create'])
@@ -96,12 +97,49 @@ function buildWriteAction(toolName: string, args: Record<string, unknown>): (() 
   return undefined
 }
 
+/** Stands in for the review card when a proposal was cut off. No Accept: a partial draft must not replace a document. */
+function UnfinishedProposalNotice({ content }: { content: string | null }) {
+  const [copied, setCopied] = useState(false)
+
+  function handleCopy(text: string) {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    }).catch(() => {})
+  }
+
+  return (
+    <div className="w-full rounded-xl border border-border bg-background p-3 text-xs text-muted-foreground shadow-sm">
+      <p>This proposed change wasn&apos;t finished, so it can&apos;t be applied. Ask the coach to try again.</p>
+      {content && (
+        <>
+          <div className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 text-foreground [overflow-wrap:anywhere]">
+            {content}
+          </div>
+          <button
+            type="button"
+            onClick={() => handleCopy(content)}
+            className="mt-2 flex items-center gap-1 rounded-md border border-border px-2.5 py-1 hover:bg-muted"
+          >
+            {copied
+              ? <><Check className="size-3 text-green-500" />Copied</>
+              : <><Copy className="size-3" />Copy draft</>
+            }
+          </button>
+        </>
+      )}
+    </div>
+  )
+}
+
 type ChatMessageProps = {
   message: UIMessage
+  /** True while this message's reply is still arriving. */
+  isStreaming: boolean
   onToolOutput: (toolCallId: string, toolName: string, output: unknown) => void
 }
 
-export function ChatMessage({ message, onToolOutput }: ChatMessageProps) {
+export function ChatMessage({ message, isStreaming, onToolOutput }: ChatMessageProps) {
   const isUser = message.role === 'user'
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null)
 
@@ -211,6 +249,11 @@ export function ChatMessage({ message, onToolOutput }: ChatMessageProps) {
             const toolName = getToolName(part)
             const isWriteTool = toolName.startsWith('propose_')
             const { state } = part
+
+            const unfinished = unfinishedProposal(part, isStreaming)
+            if (unfinished) {
+              return <UnfinishedProposalNotice key={part.toolCallId} content={unfinished.content} />
+            }
 
             if (state === 'input-available' && toolName === 'submit_feedback') {
               const input = part.input as { type: 'bug' | 'idea'; title: string; description: string }

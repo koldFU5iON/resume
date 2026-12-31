@@ -420,6 +420,7 @@ export function ChatPanel({ open, onClose }: ChatPanelProps) {
             <ChatMessage
               key={m.id}
               message={m}
+              isStreaming={isLoading && m.id === lastMessage?.id}
               onToolOutput={(toolCallId, toolName, output) =>
                 addToolOutput({
                   toolCallId,
