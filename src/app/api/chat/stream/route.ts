@@ -1,4 +1,4 @@
-import { streamText, stepCountIs, convertToModelMessages, type LanguageModel, type UIMessage } from 'ai'
+import { streamText, stepCountIs, type LanguageModel, type UIMessage } from 'ai'
 import { after } from 'next/server'
 import { requireProfile } from '@/lib/session'
 import { prisma } from '@/lib/db'
@@ -6,6 +6,7 @@ import { resolveModelForChat } from '@/modules/llm/client'
 import { LLMError } from '@/modules/llm/errors'
 import { buildSystemPrompt } from '@/modules/chat/context'
 import { createChatTools } from '@/modules/chat/tools'
+import { toModelHistory } from '@/modules/chat/history'
 import { PageContextSchema } from '@/modules/chat/schema'
 
 export const maxDuration = 300
@@ -53,7 +54,7 @@ export async function POST(request: Request) {
 
   const systemPrompt = await buildSystemPrompt(profileId, ctxParsed.data)
 
-  const allModelMessages = await convertToModelMessages(messages)
+  const allModelMessages = await toModelHistory(messages)
   // Cap history sent to the model. Long-term context is preserved via ChatMemory
   // summaries already injected into the system prompt by buildSystemPrompt.
   const HISTORY_WINDOW = 20

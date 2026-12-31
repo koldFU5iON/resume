@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readUIMessageStream, isToolUIPart, type DynamicToolUIPart, type ToolUIPart, type UIMessageChunk } from 'ai'
-import { unfinishedProposal } from './unfinished-proposal'
+import { unfinishedProposal, wasRetried } from './unfinished-proposal'
 
 type Part = ToolUIPart | DynamicToolUIPart
 
@@ -87,5 +87,22 @@ describe('unfinishedProposal', () => {
     ])
     expect(p.type).toBe(dynamic ? 'dynamic-tool' : 'tool-propose_writing_desk_update')
     expect(unfinishedProposal(p, false)).toEqual({ content: '# Prep\n\nQ1: "Why us?" ' })
+  })
+})
+
+describe('wasRetried', () => {
+  const failed = part({ state: 'output-error', rawInput: cutOff })
+  const complete = part({ toolCallId: 't2', state: 'input-available', input: { proposedContent: '# Prep' } })
+
+  it('is true when a later proposal of the same kind can be reviewed', () => {
+    expect(wasRetried([failed, { type: 'text', text: 'Again.' }, complete], 0, false)).toBe(true)
+  })
+
+  it('is false with no later attempt, a failed one, or a different proposal', () => {
+    const other = part({ type: 'tool-propose_profile_update', state: 'input-available', input: {} })
+    expect(wasRetried([failed], 0, false)).toBe(false)
+    expect(wasRetried([failed, failed], 0, false)).toBe(false)
+    expect(wasRetried([failed, other], 0, false)).toBe(false)
+    expect(wasRetried([complete, failed], 1, false)).toBe(false)
   })
 })

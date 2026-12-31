@@ -104,7 +104,7 @@ Each tool verifies ownership before returning data. For single-row fetches the c
 | `propose_prep_note_update` | A change to a prep note block (`sessionId`, `noteId`, `blockId`, `proposedContent`) |
 | `propose_writing_desk_update` | A full Markdown replacement of a Writing Desk document (`deskId`, `proposedContent`, `expectedRevision`) |
 
-If a `propose_*` call fails, or the reply ends while its input is still arriving, no confirmation card can be built. The message shows a "wasn't finished" notice instead, with any drafted `proposedContent` (or `proposedValue`) and a Copy draft button, and no Accept (`src/components/shell/unfinished-proposal.ts`). Like other tool parts, it is not kept across a page reload.
+If a `propose_*` call fails, or the reply ends while its input is still arriving, no confirmation card can be built. The message shows a "wasn't finished" notice instead, with any drafted `proposedContent` (or `proposedValue`) and a Copy draft button, and no Accept (`src/components/shell/unfinished-proposal.ts`). The notice asks the user to try again unless a later call to the same tool in that reply worked. In the history sent to the model, a tool input that is not an object (a cut-off call's raw text) is replaced with `{}` next to its error result, because providers reject it (`src/modules/chat/history.ts`). Like other tool parts, it is not kept across a page reload.
 
 The CV edit tools `propose_cv_update` and `propose_cv_section_create` were removed when old CV Builder CVs became read-only (#469); an unanswered one in an older conversation renders a "can no longer be applied" note with Dismiss.
 

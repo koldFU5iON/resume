@@ -1,4 +1,4 @@
-import { getToolName, type DynamicToolUIPart, type ToolUIPart } from 'ai'
+import { getToolName, isToolUIPart, type DynamicToolUIPart, type ToolUIPart, type UIMessage } from 'ai'
 
 // A proposal whose tool call was cut off or failed never reaches the review
 // card (#479). This finds those parts and recovers the text drafted so far.
@@ -40,4 +40,17 @@ export function unfinishedProposal(
   if (!failed && !stopped) return null
   const rawInput = 'rawInput' in part ? part.rawInput : undefined
   return { content: draftFrom(part.input) || draftFrom(rawInput) || null }
+}
+
+/**
+ * True when a later part of the same reply tries the same proposal again and is
+ * not itself unfinished, so the user has nothing to ask for.
+ */
+export function wasRetried(parts: UIMessage['parts'], index: number, isStreaming: boolean): boolean {
+  const failed = parts[index]
+  if (!isToolUIPart(failed)) return false
+  const name = getToolName(failed)
+  return parts
+    .slice(index + 1)
+    .some((p) => isToolUIPart(p) && getToolName(p) === name && !unfinishedProposal(p, isStreaming))
 }

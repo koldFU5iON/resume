@@ -49,7 +49,7 @@ import { updateCoverLetterContent, updateCoverLetterSection } from '@/modules/co
 import { updateWritingDeskContent } from '@/modules/writing-desk/actions'
 import { ProposalBoundary, ToolConfirmationCard } from './tool-confirmation-card'
 import { FeedbackSubmissionCard } from './feedback-submission-card'
-import { unfinishedProposal } from './unfinished-proposal'
+import { unfinishedProposal, wasRetried } from './unfinished-proposal'
 
 /** Proposal tools that were removed (#469); old conversations can still hold an unanswered one. */
 const RETIRED_WRITE_TOOLS = new Set(['propose_cv_update', 'propose_cv_section_create'])
@@ -98,7 +98,7 @@ function buildWriteAction(toolName: string, args: Record<string, unknown>): (() 
 }
 
 /** Stands in for the review card when a proposal was cut off. No Accept: a partial draft must not replace a document. */
-function UnfinishedProposalNotice({ content }: { content: string | null }) {
+function UnfinishedProposalNotice({ content, retried }: { content: string | null; retried: boolean }) {
   const [copied, setCopied] = useState(false)
 
   function handleCopy(text: string) {
@@ -110,7 +110,10 @@ function UnfinishedProposalNotice({ content }: { content: string | null }) {
 
   return (
     <div className="w-full rounded-xl border border-border bg-background p-3 text-xs text-muted-foreground shadow-sm">
-      <p>This proposed change wasn&apos;t finished, so it can&apos;t be applied. Ask the coach to try again.</p>
+      <p>
+        This proposed change wasn&apos;t finished, so it can&apos;t be applied.{' '}
+        {retried ? 'The coach tried again below.' : 'Ask the coach to try again.'}
+      </p>
       {content && (
         <>
           <div className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 text-foreground [overflow-wrap:anywhere]">
@@ -252,7 +255,13 @@ export function ChatMessage({ message, isStreaming, onToolOutput }: ChatMessageP
 
             const unfinished = unfinishedProposal(part, isStreaming)
             if (unfinished) {
-              return <UnfinishedProposalNotice key={part.toolCallId} content={unfinished.content} />
+              return (
+                <UnfinishedProposalNotice
+                  key={part.toolCallId}
+                  content={unfinished.content}
+                  retried={wasRetried(message.parts, i, isStreaming)}
+                />
+              )
             }
 
             if (state === 'input-available' && toolName === 'submit_feedback') {
