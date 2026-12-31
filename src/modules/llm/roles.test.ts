@@ -3,6 +3,8 @@ import {
   availableModelIds,
   normalizeModelRoleChoices,
   recommendedModel,
+  resolveChatModel,
+  supportsCompaction,
   resolveRoleModel,
   ROLE_RECOMMENDATIONS,
   type RoleResolutionInput,
@@ -82,5 +84,36 @@ describe('availableModelIds', () => {
   it('returns ids, or null when no list is cached', () => {
     expect(availableModelIds([{ id: 'a', name: 'A' }, { name: 'no id' }, null])).toEqual(['a'])
     expect(availableModelIds(null)).toBeNull()
+  })
+})
+
+describe('resolveChatModel', () => {
+  const chat = {
+    provider: 'anthropic',
+    chatModel: null,
+    defaultModel: 'claude-sonnet-5-5',
+    availableModels: ['claude-sonnet-5-5', 'claude-haiku-5-5'],
+  }
+
+  it("keeps the user's chat model, even one not in their list", () => {
+    expect(resolveChatModel({ ...chat, chatModel: 'claude-opus-5-5' })).toBe('claude-opus-5-5')
+  })
+
+  it('uses the recommendation when the key has it or no list is cached', () => {
+    expect(resolveChatModel(chat)).toBe('claude-haiku-5-5')
+    expect(resolveChatModel({ ...chat, availableModels: null })).toBe('claude-haiku-5-5')
+  })
+
+  it('falls back to the default model', () => {
+    expect(resolveChatModel({ ...chat, availableModels: ['claude-sonnet-5-5'] })).toBe('claude-sonnet-5-5')
+    expect(resolveChatModel({ ...chat, provider: 'openai', defaultModel: 'gpt-5', availableModels: null })).toBe('gpt-5')
+  })
+})
+
+describe('supportsCompaction', () => {
+  it('is off for Haiku models only', () => {
+    expect(supportsCompaction('claude-haiku-5-5')).toBe(false)
+    expect(supportsCompaction('claude-haiku-4-5-20251001')).toBe(false)
+    expect(supportsCompaction('claude-sonnet-5-5')).toBe(true)
   })
 })

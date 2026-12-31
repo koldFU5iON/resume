@@ -99,7 +99,7 @@ model from the user's settings (`src/modules/llm/roles.ts`):
 
 | Role | Used for |
 |---|---|
-| `default` (when omitted) | Writing and generation: CVs, cover letters, chat. The user's `llmModel`. |
+| `default` (when omitted) | Writing and generation: CVs, cover letters. The user's `llmModel`. |
 | `fast` | Extraction, structuring, classification, high-volume steps (job facts, reading job pages) |
 | `research` | Gathering facts from the web, no judgement (pair with `webSearch`) |
 | `analysis` | Long reasoning over a lot of context |
@@ -116,7 +116,9 @@ Resolution, per call:
 2. Otherwise `ROLE_RECOMMENDATIONS[provider][role]`, if their key has it
 3. Otherwise the user's default model
 
-`ROLE_RECOMMENDATIONS` is the only place model ids live. An entry stays `null`
+The coach is not a role: `resolveChatModel` takes the user's `chatModel`, else `CHAT_RECOMMENDATIONS[provider]` if their key has it, else `llmModel` (`docs/chat-assistant.md`).
+
+`ROLE_RECOMMENDATIONS` and `CHAT_RECOMMENDATIONS` in `roles.ts` are the only places model ids live. An entry stays `null`
 until a model has been checked for that role. An explicit `opts.model` still
 overrides the role, but only tests and admin tools may use it. Every usage row
 records the role (`LlmUsageLog.role`).

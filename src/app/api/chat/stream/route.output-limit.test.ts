@@ -39,9 +39,15 @@ describe('chat stream output limit', () => {
     expect(await limitFor(letter)).toBe(16000)
   })
 
-  it('keeps 4096 elsewhere', async () => {
-    expect(await limitFor({ type: 'profile', profileSummary: 's' })).toBe(4096)
-    expect(await limitFor(null)).toBe(4096)
+  it('allows 1200 tokens on pages with no document work', async () => {
+    expect(await limitFor({ type: 'profile', profileSummary: 's' })).toBe(1200)
+    expect(await limitFor({ type: 'cv', cvId: 'c1', title: 'CV' })).toBe(1200)
+    expect(await limitFor(null)).toBe(1200)
+  })
+
+  it('keeps 4096 on job and interview prep pages', async () => {
+    expect(await limitFor({ type: 'job_application', jobId: 'j1', title: 'Engineer' })).toBe(4096)
+    expect(await limitFor({ type: 'interview_prep', sessionId: 's1' })).toBe(4096)
   })
 
   it.each(['gpt-3.5-turbo', 'gpt-4', 'gpt-4-0613', 'gpt-4-turbo', 'gpt-4-1106-preview', 'gpt-4o-2024-05-13'])(

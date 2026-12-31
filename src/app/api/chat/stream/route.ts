@@ -1,13 +1,22 @@
-import { streamText, stepCountIs, type LanguageModel, type UIMessage } from 'ai'
+import { streamText, stepCountIs, type LanguageModel, type LanguageModelUsage, type UIMessage } from 'ai'
 import { after } from 'next/server'
 import { requireProfile } from '@/lib/session'
-import { prisma } from '@/lib/db'
-import { resolveModelForChat } from '@/modules/llm/client'
-import { LLMError } from '@/modules/llm/errors'
+import { resolveModelForChat, usageColumns, writeUsageLog } from '@/modules/llm/client'
+import { LLMError, normalizeLLMError } from '@/modules/llm/errors'
+import { newRunId, type LlmAttribution } from '@/modules/llm/attribution'
+import { supportsCompaction } from '@/modules/llm/roles'
 import { buildSystemPrompt } from '@/modules/chat/context'
 import { createChatTools } from '@/modules/chat/tools'
 import { toModelHistory } from '@/modules/chat/history'
-import { PageContextSchema } from '@/modules/chat/schema'
+import { PageContextSchema, type PageContext } from '@/modules/chat/schema'
+import {
+  HISTORY_WINDOW,
+  MAX_TOOL_STEPS,
+  SHORT_REPLY_NOTE,
+  SHORT_REPLY_TOKENS,
+  activeToolsFor,
+  isShortReplyPage,
+} from '@/modules/chat/limits'
 
 export const maxDuration = 300
 
@@ -15,9 +24,42 @@ export const maxDuration = 300
 const SHORT_OUTPUT_MODELS = /^(?:gpt-3\.5|gpt-4(?:-(?:\d{4}|turbo|vision)|$)|gpt-4o-2024-05-13)/
 
 // A document proposal carries the whole document in its tool input (#479).
-function maxOutputTokensFor(contextType: string | undefined, model: string): number {
-  const isDocument = contextType === 'writing_desk' || contextType === 'cover_letter'
-  return isDocument && !SHORT_OUTPUT_MODELS.test(model) ? 16000 : 4096
+function maxOutputTokensFor(contextType: PageContext['type'] | undefined, model: string): number {
+  if (contextType === 'writing_desk' || contextType === 'cover_letter') {
+    return SHORT_OUTPUT_MODELS.test(model) ? 4096 : 16000
+  }
+  return isShortReplyPage(contextType) ? SHORT_REPLY_TOKENS : 4096
+}
+
+/** The job and desk document a turn is about, from the page it was sent from. */
+function attributionFor(context: PageContext | null): LlmAttribution {
+  return {
+    runId: newRunId(),
+    jobApplicationId:
+      context?.type === 'job_application' || context?.type === 'writing_desk' ? context.jobId : undefined,
+    writingDeskDocumentId: context?.type === 'writing_desk' ? context.deskId : undefined,
+  }
+}
+
+/** Running total over a turn's finished steps, for a turn that fails part way. */
+function addUsage(total: LanguageModelUsage | undefined, step: LanguageModelUsage): LanguageModelUsage {
+  if (!total) return step
+  const add = (a: number | undefined, b: number | undefined) =>
+    a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0)
+  return {
+    inputTokens: add(total.inputTokens, step.inputTokens),
+    outputTokens: add(total.outputTokens, step.outputTokens),
+    totalTokens: add(total.totalTokens, step.totalTokens),
+    inputTokenDetails: {
+      noCacheTokens: add(total.inputTokenDetails?.noCacheTokens, step.inputTokenDetails?.noCacheTokens),
+      cacheReadTokens: add(total.inputTokenDetails?.cacheReadTokens, step.inputTokenDetails?.cacheReadTokens),
+      cacheWriteTokens: add(total.inputTokenDetails?.cacheWriteTokens, step.inputTokenDetails?.cacheWriteTokens),
+    },
+    outputTokenDetails: {
+      textTokens: add(total.outputTokenDetails?.textTokens, step.outputTokenDetails?.textTokens),
+      reasoningTokens: add(total.outputTokenDetails?.reasoningTokens, step.outputTokenDetails?.reasoningTokens),
+    },
+  }
 }
 
 export async function POST(request: Request) {
@@ -52,64 +94,87 @@ export async function POST(request: Request) {
     )
   }
 
-  const systemPrompt = await buildSystemPrompt(profileId, ctxParsed.data)
+  const contextType = ctxParsed.data?.type
+  const basePrompt = await buildSystemPrompt(profileId, ctxParsed.data)
+  const systemPrompt = isShortReplyPage(contextType) ? `${basePrompt}\n\n${SHORT_REPLY_NOTE}` : basePrompt
 
-  const allModelMessages = await toModelHistory(messages)
-  // Cap history sent to the model. Long-term context is preserved via ChatMemory
-  // summaries already injected into the system prompt by buildSystemPrompt.
-  const HISTORY_WINDOW = 20
-  const modelMessages = allModelMessages.slice(-HISTORY_WINDOW)
+  // Cut the saved chat, not the model messages, so a tool call is never
+  // separated from its result.
+  const modelMessages = await toModelHistory(messages.slice(-HISTORY_WINDOW))
+
+  const tools = createChatTools(profileId)
+  const toolNames = Object.keys(tools) as (keyof typeof tools)[]
+
+  // One usage row per turn, whether it succeeds or fails.
+  const attribution = attributionFor(ctxParsed.data)
+  const startedAt = Date.now()
+  let stepUsage: LanguageModelUsage | undefined
+  let logged = false
+  const logTurn = (usage: LanguageModelUsage | undefined, errorKind?: string) => {
+    if (logged) return
+    logged = true
+    const latencyMs = Date.now() - startedAt
+    after(() =>
+      writeUsageLog({
+        profileId,
+        provider: resolvedChat.provider,
+        model: resolvedChat.model,
+        feature: 'chat-turn',
+        role: 'default',
+        ...usageColumns(usage),
+        latencyMs,
+        attribution,
+        status: errorKind ? 'error' : 'ok',
+        errorKind: errorKind ?? null,
+      }),
+    )
+  }
 
   const result = streamText({
     model: resolvedChat.languageModel,
     system: systemPrompt,
     messages: modelMessages,
-    tools: createChatTools(profileId),
-    stopWhen: stepCountIs(5),
-    maxOutputTokens: maxOutputTokensFor(ctxParsed.data?.type, resolvedChat.model),
+    tools,
+    stopWhen: stepCountIs(MAX_TOOL_STEPS),
+    prepareStep: ({ stepNumber }) => ({ activeTools: activeToolsFor(toolNames, contextType, stepNumber) }),
+    maxOutputTokens: maxOutputTokensFor(contextType, resolvedChat.model),
     // Anthropic-specific cost optimisations: cache the system prompt (~10% cost
-    // on repeated turns) and auto-compact the conversation when it grows large,
-    // keeping a synthesised brief instead of raw tool results.
+    // on repeated turns) and, on models that support it, auto-compact the
+    // conversation when it grows large, keeping a synthesised brief instead of
+    // raw tool results.
     providerOptions: resolvedChat.provider === 'anthropic'
       ? {
           anthropic: {
             cacheControl: { type: 'ephemeral' },
-            contextManagement: {
-              edits: [
-                {
-                  type: 'compact_20260112' as const,
-                  trigger: { type: 'input_tokens' as const, value: 50000 },
-                  instructions:
-                    'Compress the conversation into a concise working brief. ' +
-                    'Preserve: key facts about the user\'s background, ' +
-                    'any CV or job description content already discussed, ' +
-                    'decisions or feedback given, and outstanding action items. ' +
-                    'Drop raw document blobs — keep only the synthesised insights.',
-                },
-              ],
-            },
+            ...(supportsCompaction(resolvedChat.model)
+              ? {
+                  contextManagement: {
+                    edits: [
+                      {
+                        type: 'compact_20260112' as const,
+                        trigger: { type: 'input_tokens' as const, value: 50000 },
+                        instructions:
+                          'Compress the conversation into a concise working brief. ' +
+                          'Preserve: key facts about the user\'s background, ' +
+                          'any CV or job description content already discussed, ' +
+                          'decisions or feedback given, and outstanding action items. ' +
+                          'Drop raw document blobs — keep only the synthesised insights.',
+                      },
+                    ],
+                  },
+                }
+              : {}),
           },
         }
       : undefined,
-    onFinish: ({ totalUsage }) => {
-      after(async () => {
-        await prisma.llmUsageLog
-          .create({
-            data: {
-              profileId,
-              provider: resolvedChat.provider,
-              model: resolvedChat.model,
-              feature: 'chat-turn',
-              role: 'default',
-              promptTokens: totalUsage.inputTokens ?? 0,
-              completionTokens: totalUsage.outputTokens ?? 0,
-              totalTokens: totalUsage.totalTokens ?? 0,
-              latencyMs: 0,
-            },
-          })
-          .catch(() => {})
-      })
+    onStepFinish: ({ usage }) => {
+      stepUsage = addUsage(stepUsage, usage)
     },
+    onError: ({ error }) => {
+      console.error('[chat] turn failed', error)
+      logTurn(stepUsage, normalizeLLMError(error).kind)
+    },
+    onFinish: ({ totalUsage }) => logTurn(totalUsage),
   })
 
   return result.toUIMessageStreamResponse()

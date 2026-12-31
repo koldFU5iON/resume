@@ -1,7 +1,7 @@
 // Model roles: feature code says what kind of work a call is, and the user's
 // settings decide which model does it. This is the only module that names
-// model ids (ROLE_RECOMMENDATIONS); feature modules pass `role` to
-// complete()/completeStructured() instead of choosing a model.
+// model ids (ROLE_RECOMMENDATIONS and CHAT_RECOMMENDATIONS); feature modules
+// pass `role` to complete()/completeStructured() instead of choosing a model.
 //
 // Client-safe: no server imports, so the settings page can use the labels
 // and the resolver to flag stale choices.
@@ -18,7 +18,7 @@ export type ConfigurableRole = (typeof CONFIGURABLE_ROLES)[number]
 export const ROLE_INFO: Record<ModelRole, { label: string; description: string }> = {
   default: {
     label: 'Default',
-    description: 'Writing and generation: CVs, cover letters, chat.',
+    description: 'Writing and generation: CVs, cover letters. The coach can use a model of its own.',
   },
   fast: {
     label: 'Fast',
@@ -78,6 +78,38 @@ export const ROLE_RECOMMENDATIONS: Record<'anthropic' | 'openai' | 'google', Rec
 export function recommendedModel(provider: string, role: ModelRole): string | null {
   if (role === 'default') return null
   return (ROLE_RECOMMENDATIONS as Record<string, Record<ConfigurableRole, string | null> | undefined>)[provider]?.[role] ?? null
+}
+
+/**
+ * Recommended model for the coach (chat) per provider; not a ModelRole, the
+ * user's pick in the coach's model picker (chatModel) is the override.
+ */
+export const CHAT_RECOMMENDATIONS: Record<'anthropic' | 'openai' | 'google', string | null> = {
+  anthropic: 'claude-haiku-5-5',
+  openai: null,
+  google: null,
+}
+
+/**
+ * Model for a coach turn: the user's chat model if set, else the provider's
+ * chat recommendation if their key has it, else their default model.
+ */
+export function resolveChatModel(input: {
+  provider: string
+  chatModel: string | null
+  defaultModel: string
+  /** The user's cached model ids; null when never fetched (then the recommendation is trusted). */
+  availableModels: string[] | null
+}): string {
+  if (input.chatModel) return input.chatModel
+  const recommended = (CHAT_RECOMMENDATIONS as Record<string, string | null | undefined>)[input.provider]
+  if (recommended && (input.availableModels === null || input.availableModels.includes(recommended))) return recommended
+  return input.defaultModel
+}
+
+/** Whether a model can take Anthropic's context compaction. Unconfirmed for Haiku, so off there. */
+export function supportsCompaction(model: string): boolean {
+  return !/haiku/i.test(model)
 }
 
 /** Model ids from a cached UserSettings.availableModels value, or null when unknown. */

@@ -9,7 +9,7 @@
 import { JEV_USD_PER_MILLION_INPUT_TOKENS } from '@/modules/job-assessment/usage-stats'
 
 export const PRICING_CURRENCY = 'USD' as const
-export const PRICING_RATES_AS_OF = '2026-11-03'
+export const PRICING_RATES_AS_OF = '2026-12-31'
 export const PRICING_SOURCE =
   'Anthropic first-party API list prices (standard tier, 5-minute cache writes at 1.25x input); TypeSafe list price for Jev'
 
@@ -30,6 +30,7 @@ const RATES: Record<string, ModelRate> = {
     input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125,
     note: 'Rates for prompts up to 100K tokens; longer prompts cost 5x.',
   },
+  'anthropic/claude-sonnet-4-6': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
   // App-billed: output tokens are free.
   'typesafe/*': { input: JEV_USD_PER_MILLION_INPUT_TOKENS, output: 0, cacheRead: null, cacheWrite: null },
 }
