@@ -7,6 +7,10 @@
  *     ▼◄─────────────────────────────────────────────┘
  *   facts (assessing) → judge → combine → complete
  *
+ * When the user's AI provider is out of credit, rate limited or down at the
+ * facts stage, the run carries on with GENERIC_FACTS and completes as
+ * "limited" (signals.combine.limited). Those facts are never stored.
+ *
  * Runs inside after(), so it never throws: every error ends the row in
  * `failed` with a failureKind and a plain-words reason. Every terminal write
  * carries completedAt, processTimeMs, queueTimeMs and stageTimings (skipped
@@ -25,7 +29,7 @@ import { Prisma } from '@prisma/client'
 import type { Questions } from '@typesafe-ai/sdk'
 import { prisma } from '@/lib/db'
 import { askJev, JevError, type JevResult, type JevState } from '@/modules/jev/client'
-import { LLMError } from '@/modules/llm/errors'
+import { LLMError, providerOutage, type LLMErrorKind, type ProviderOutage } from '@/modules/llm/errors'
 import { buildProfileSnapshot } from '@/modules/profile/snapshot'
 import { normalizeSearchProfile } from '@/modules/search-profile/schema'
 import { buildCandidateState, cutAtSentence } from './candidate-state'
@@ -41,7 +45,7 @@ import {
   buildVerifyState,
   shareRoleLimit,
 } from './questions'
-import { DESCRIPTION_MAX_CHARS, type FailureKind, type JobFacts } from './schema'
+import { DESCRIPTION_MAX_CHARS, LIMITED_NOTE, type FailureKind, type JobFacts } from './schema'
 import { codeChecks, evaluateVerify, VERIFY_REASONS, type VerifyResult } from './verify'
 
 /**
@@ -151,6 +155,29 @@ class RunFailure extends Error {
   }
 }
 
+/** Stand-in when the facts can't be read: no requirements, location or pay, so the judge asks only its generic questions. */
+const GENERIC_FACTS: JobFacts = {
+  requirements: [],
+  location: { countries: [], mode: 'unknown', basedInRequired: false, remoteRegions: [] },
+  salary: null,
+  seniority: 'unknown',
+  employmentType: 'unknown',
+}
+
+/** What went wrong and what to do, per LLM error kind. Never the provider's own message. */
+const LLM_FAILURE_REASONS: Record<LLMErrorKind, string> = {
+  not_configured: 'no AI key is set up. Add an LLM key in Settings, then re-run',
+  config: "the AI model set up in Settings can't be used. Check your AI settings, then re-run",
+  auth: 'your AI provider rejected the API key. Check it in Settings, then re-run',
+  rate_limit: 'your AI provider is rate limiting requests. Wait a few minutes, then re-run',
+  unavailable: 'your AI provider is unavailable. Re-run in a few minutes',
+  safety: 'your AI provider returned no content. Re-run, or choose another model in Settings',
+  invalid_output: "the AI model's answer couldn't be read. Re-run, or choose another model in Settings",
+  timeout: 'it took too long. Re-run',
+  unsupported: "your AI provider can't do this. Choose another model in Settings, then re-run",
+  unknown: 'your AI provider returned an unexpected error. Check your provider account, then re-run',
+}
+
 /** Maps any error to a failure kind and safe, user-facing reasons (no secrets, no job text). */
 export function classifyFailure(err: unknown): { kind: FailureKind; reasons: string[] } {
   if (err instanceof RunFailure) return { kind: err.kind, reasons: err.reasons }
@@ -171,13 +198,10 @@ export function classifyFailure(err: unknown): { kind: FailureKind; reasons: str
     }
   }
   if (err instanceof LLMError) {
-    if (err.kind === 'not_configured') {
-      return { kind: 'no_llm_key', reasons: ['Add an LLM key in Settings to assess jobs'] }
+    return {
+      kind: err.kind === 'not_configured' ? 'no_llm_key' : 'error',
+      reasons: [`Reading the job description failed: ${LLM_FAILURE_REASONS[err.kind]}`],
     }
-    if (err.kind === 'timeout') {
-      return { kind: 'error', reasons: ['Reading the job description took too long — re-run'] }
-    }
-    return { kind: 'error', reasons: [`Reading the job description failed (${err.kind})`] }
   }
   if (err instanceof MissingAnswerError) {
     return { kind: 'error', reasons: ['The assessment service returned an incomplete answer'] }
@@ -238,7 +262,7 @@ const TOO_SHORT_PREFIX = VERIFY_REASONS.descriptionShort(0).split(' (')[0]
  * may replace it with a clearly better one from the job page.
  */
 export function descriptionIncomplete(reasons: readonly string[]): boolean {
-  return reasons.some((r) => r === VERIFY_REASONS.incomplete || r.startsWith(TOO_SHORT_PREFIX))
+  return reasons.some((r) => r.startsWith(VERIFY_REASONS.incomplete) || r.startsWith(TOO_SHORT_PREFIX))
 }
 
 async function setStatus(id: string, status: 'fetching' | 'assessing'): Promise<void> {
@@ -344,9 +368,17 @@ export async function runJobAssessment(claim: RunClaim, opts: RunOptions = {}): 
     // ── Facts ──
     ensureTime('facts')
     await setStatus(assessmentId, 'assessing')
-    const factsResult = await timed(ctx.timings, 'facts', () => extractJobFacts(profileId, job!, { jobApplicationId: job!.id, runId: assessmentId }))
-    ctx.facts = factsResult.facts
-    ctx.factsHash = factsResult.factsHash
+    let facts = GENERIC_FACTS
+    let limited: ProviderOutage | null = null
+    try {
+      const factsResult = await timed(ctx.timings, 'facts', () => extractJobFacts(profileId, job!, { jobApplicationId: job!.id, runId: assessmentId }))
+      facts = factsResult.facts
+      ctx.facts = factsResult.facts
+      ctx.factsHash = factsResult.factsHash
+    } catch (err) {
+      limited = err instanceof LLMError ? providerOutage(err) : null
+      if (!limited) throw err
+    }
 
     // ── Judge ──
     ensureTime('judge')
@@ -369,9 +401,9 @@ export async function runJobAssessment(claim: RunClaim, opts: RunOptions = {}): 
       })
       // Share questions go to the newest roles only when there are too many
       // (MAX_SHARE_QUESTIONS); combine gets the same cut timeline.
-      const timeline = candidate.timeline.slice(0, shareRoleLimit(factsResult.facts, candidate.timeline.length))
+      const timeline = candidate.timeline.slice(0, shareRoleLimit(facts, candidate.timeline.length))
       const questions = buildJudgeQuestions({
-        facts: factsResult.facts,
+        facts,
         roleKeys: timeline.map((r) => r.key),
         preferences,
         dealbreakers: searchProfile.eligibility.dealbreakers,
@@ -387,7 +419,8 @@ export async function runJobAssessment(claim: RunClaim, opts: RunOptions = {}): 
     // ── Combine ──
     const result = await timed(ctx.timings, 'combine', async () =>
       combineAssessment({
-        facts: withCountryFallback(factsResult.facts, job!.countries),
+        // A limited run applies no location rule from the unverified row hints.
+        facts: limited ? facts : withCountryFallback(facts, job!.countries),
         answers: judged.res.answers,
         timeline: judged.timeline,
         eligibility: judged.searchProfile.eligibility,
@@ -396,7 +429,12 @@ export async function runJobAssessment(claim: RunClaim, opts: RunOptions = {}): 
       }),
     )
     // Derived values with no column of their own, kept for tuning and the UI.
-    ctx.signals.combine = { notes: result.notes, years: result.years, breakdown: result.breakdown }
+    ctx.signals.combine = {
+      notes: limited ? [...result.notes, LIMITED_NOTE] : result.notes,
+      years: result.years,
+      breakdown: result.breakdown,
+      ...(limited ? { limited } : {}),
+    }
 
     // ── Persist ──
     await prisma.jobAssessment.update({

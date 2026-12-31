@@ -134,6 +134,12 @@ describe('enrichJob', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
+  it('says the AI provider was unavailable', async () => {
+    mockExtract.mockResolvedValueOnce({ ok: false, error: 'Could not extract details', outage: 'quota' })
+    const res = await enrichJob('p1', thin)
+    expect(res).toMatchObject({ filled: [], error: "Couldn't read the job page: your AI provider is out of credit or unavailable" })
+  })
+
   it('writes nothing when the user edited the job meanwhile', async () => {
     mockUpdate.mockResolvedValueOnce({ count: 0 })
     const res = await enrichJob('p1', thin)

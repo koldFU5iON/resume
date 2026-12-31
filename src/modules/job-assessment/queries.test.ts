@@ -87,6 +87,11 @@ describe('toAssessmentView', () => {
     expect(toAssessmentView(complete, now, { not: 'a list' }).notes).toEqual([])
   })
 
+  it('flags a limited run from the stored category', () => {
+    expect(toAssessmentView(complete, now).limited).toBe(false)
+    expect(toAssessmentView(complete, now, null, null, 'quota').limited).toBe(true)
+  })
+
   it('flags a description replaced from the job page', () => {
     expect(toAssessmentView(complete, now).descriptionReplaced).toBe(false)
     const v = toAssessmentView({ ...complete, enrichedFields: ['company', REPLACED_DESCRIPTION] }, now)
@@ -129,6 +134,15 @@ describe('getLatestAssessments', () => {
     vi.mocked(prisma.$queryRaw).mockResolvedValueOnce([] as never)
     expect(await getLatestAssessments('p1', ['job-1'])).toEqual({})
     expect(prisma.jobAssessment.findMany).not.toHaveBeenCalled()
+  })
+
+  it('reads the limited category in the same query', async () => {
+    vi.mocked(prisma.$queryRaw).mockResolvedValueOnce([{ id: 'a1', notes: null, limited: 'quota' }] as never)
+    vi.mocked(prisma.jobAssessment.findMany).mockResolvedValueOnce([complete] as never)
+    const out = await getLatestAssessments('p1', ['job-1'])
+    expect(out['job-1'].limited).toBe(true)
+    const sql = (vi.mocked(prisma.$queryRaw).mock.calls[0][0] as unknown as TemplateStringsArray).join('?')
+    expect(sql).toContain(`"signals"->'combine'->'limited'`)
   })
 
   it('attaches notes from the same query', async () => {

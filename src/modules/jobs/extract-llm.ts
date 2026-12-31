@@ -2,7 +2,7 @@ import * as z from 'zod'
 import { Readability } from '@mozilla/readability'
 import { parseHTML } from 'linkedom'
 import { completeStructured, type LlmAttribution } from '@/modules/llm/client'
-import { LLMError } from '@/modules/llm/errors'
+import { LLMError, providerOutage } from '@/modules/llm/errors'
 import type { ExtractedJob, ExtractionResult } from './extract-utils'
 
 export const ExtractedJobLLMSchema = z.object({
@@ -106,6 +106,8 @@ export async function extractWithLLM(
     if (err instanceof LLMError && err.kind === 'timeout') {
       return { ok: false, error: 'Reading the job page timed out — try pasting manually.', timedOut: true }
     }
+    const outage = err instanceof LLMError ? providerOutage(err) : null
+    if (outage) return { ok: false, error: 'Could not extract details — try pasting manually.', outage }
     return { ok: false, error: 'Could not extract details — try pasting manually.' }
   }
 }
