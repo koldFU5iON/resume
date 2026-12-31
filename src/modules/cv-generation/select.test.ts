@@ -1083,7 +1083,7 @@ describe('budgets are ceilings, not floors', () => {
     c.employers[5].company = 'Megarom'
     // The model picks the three it likes and (as an older, less central employer) Megarom with a low relevance; the Brief said 3.
     const out: SelectOutput = { ...empty, employers: epick(['co-0', 5], ['co-1', 4], ['co-2', 3], ['co-5', 2]), activities: [...acts(c, 'co-0', 6), ...acts(c, 'co-1', 6), ...acts(c, 'co-2', 6), ...acts(c, 'co-5', 3)] }
-    const { selection: s } = enforceSelection(out, c, { budgets: { ...brief.budgets, ...four } })
+    const { selection: s } = enforceSelection(out, c, { budgets: { ...brief.budgets, ...four } }, 'model', { now: new Date('2026-11-18T00:00:00Z') })
     const withBullets = s.employers.filter((e) => !e.headerOnly)
     expect(withBullets.map((e) => e.key)).toEqual(['co-0', 'co-1', 'co-2', 'co-5'])
     expect(bulletsOf(s, 'co-5')).toBeGreaterThanOrEqual(2)
