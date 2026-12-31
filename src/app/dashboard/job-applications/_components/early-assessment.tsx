@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { rerunJobAssessment } from "@/modules/job-assessment/actions"
 import type { AssessmentView } from "@/modules/job-assessment/queries"
-import type { Blocker } from "@/modules/job-assessment/schema"
+import { LIMITED_NOTE, type Blocker } from "@/modules/job-assessment/schema"
 import type { DeepDiveAccess } from "@/modules/deep-dive/access"
 import type { DeepDiveSummary } from "@/modules/deep-dive/queries"
 import { DeepDiveButton, useDeepDiveAccess } from "./deep-dive-button"
@@ -166,7 +166,7 @@ export function EarlyAssessment({ jobId, assessment, enabled, editHref, deepDive
           </DrawerTrigger>
           <DrawerContent aria-describedby={undefined}>
             <DrawerTitle className="sr-only">
-              Early assessment: {assessment.status === 'failed' ? 'needs attention' : `${earlyHeading(assessment)}, ${assessment.score}/10`}
+              Early assessment: {assessment.status === 'failed' ? 'needs attention' : `${earlyHeading(assessment)}, ${assessment.score}/10${assessment.limited ? ', limited triage' : ''}`}
             </DrawerTitle>
             <div className="overflow-y-auto px-4 pb-6 pt-2">
               {detail}
@@ -226,6 +226,8 @@ export function EarlyAssessmentDetail({ view, enabled, onRerun, editHref, jobId,
   const enrichment = enrichmentNote(view)
   const summary = failed ? failureSummary(view.failureKind) : null
   const reasons = view.failureReasons.filter((r) => r !== summary)
+  // The limited banner already says what LIMITED_NOTE says.
+  const notes = view.limited ? view.notes.filter((n) => n !== LIMITED_NOTE) : view.notes
 
   return (
     <div className="space-y-3">
@@ -274,6 +276,13 @@ export function EarlyAssessmentDetail({ view, enabled, onRerun, editHref, jobId,
             colorClass={EARLY_GAUGE_COLORS[earlyTone(view)]}
             titleClassName={view.blocked ? 'text-destructive' : undefined}
           />
+          {view.limited && (
+            <p className={cn("mb-1 flex items-start gap-1.5 text-xs leading-relaxed", ATTENTION_TEXT_STYLE)}>
+              <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
+              Limited triage: your AI provider was unavailable, so the job&apos;s specific requirements, years,
+              location and work rights, and pay were not checked. Re-run once access returns.
+            </p>
+          )}
           {view.confidence !== null && (
             <p className="text-xs text-muted-foreground">
               Confidence: {confidenceLabel(view.confidence)}
@@ -339,11 +348,11 @@ export function EarlyAssessmentDetail({ view, enabled, onRerun, editHref, jobId,
         </Section>
       )}
 
-      {(view.notes.length > 0 || enrichment) && (
+      {(notes.length > 0 || enrichment) && (
         <>
           <Separator />
           <div className="space-y-1">
-            {view.notes.map((n, i) => (
+            {notes.map((n, i) => (
               <p key={i} className="flex items-start gap-1.5 text-xs text-muted-foreground">
                 <Info size={11} className="mt-0.5 shrink-0" aria-hidden="true" />
                 {n}

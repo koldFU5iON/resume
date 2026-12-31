@@ -52,13 +52,28 @@ describe('evaluateVerify', () => {
     const padded = { ...job, description: `${TEASER} ${'Related jobs: Program Manager, Project Manager, Delivery Lead. '.repeat(10)}` }
     expect(evaluateVerify(padded, answers(0.06, 0.2))).toEqual({
       pass: false,
-      reasons: ['Description looks incomplete or truncated', 'No candidate requirements found'],
+      reasons: [
+        `Description looks incomplete or truncated (completeness check 6%, needs 70%; ${padded.description.trim().length} characters)`,
+        `No candidate requirements found (requirements check 20%, needs 50%; ${padded.description.trim().length} characters)`,
+      ],
     })
   })
 
   it('reports each Jev reason on its own', () => {
-    expect(evaluateVerify(job, answers(0.69, 0.9)).reasons).toEqual([VERIFY_REASONS.incomplete])
-    expect(evaluateVerify(job, answers(0.9, 0.49)).reasons).toEqual([VERIFY_REASONS.noRequirements])
+    const chars = FULL_DESCRIPTION.length
+    expect(evaluateVerify(job, answers(0.69, 0.9)).reasons).toEqual([
+      `${VERIFY_REASONS.incomplete} (completeness check 69%, needs 70%; ${chars} characters)`,
+    ])
+    expect(evaluateVerify(job, answers(0.9, 0.49)).reasons).toEqual([
+      `${VERIFY_REASONS.noRequirements} (requirements check 49%, needs 50%; ${chars} characters)`,
+    ])
+  })
+
+  it('rounds a failing score down and groups the character count', () => {
+    const long = { ...job, description: 'a'.repeat(3214) }
+    expect(evaluateVerify(long, answers(0.6999, 0.9)).reasons).toEqual([
+      'Description looks incomplete or truncated (completeness check 69%, needs 70%; 3,214 characters)',
+    ])
   })
 
   it('returns code reasons without reading answers', () => {

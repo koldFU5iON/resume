@@ -132,10 +132,11 @@ export function earlyTone(view: Pick<AssessmentView, 'level' | 'blocked'>): Earl
   return view.blocked ? 'blocked' : (view.level ?? 'weak')
 }
 
-/** Visible pill text for a complete run: "7/10" or "Blocked · 7/10". */
-export function earlyPillText(view: Pick<AssessmentView, 'score' | 'blocked'>): string {
+/** Visible pill text for a complete run: "7/10" or "Blocked · 7/10", with "· Limited" on a limited one. */
+export function earlyPillText(view: Pick<AssessmentView, 'score' | 'blocked' | 'limited'>): string {
   const score = `${view.score ?? '?'}/10`
-  return view.blocked ? `Blocked · ${score}` : score
+  const text = view.blocked ? `Blocked · ${score}` : score
+  return view.limited ? `${text} · Limited` : text
 }
 
 /** Heading inside the detail: "Pursue", or "Blocked" when any hard blocker. */
@@ -146,7 +147,7 @@ export function earlyHeading(view: Pick<AssessmentView, 'level' | 'blocked'>): s
 
 /** aria-label for the pill trigger, matching JobFit's wording. */
 export function earlyAriaLabel(
-  view: Pick<AssessmentView, 'status' | 'level' | 'score' | 'blocked'>,
+  view: Pick<AssessmentView, 'status' | 'level' | 'score' | 'blocked' | 'limited'>,
   action: 'Click' | 'Tap' = 'Click',
 ): string {
   if (view.status === 'failed') return `Early assessment: needs attention. ${action} for details.`
@@ -156,9 +157,9 @@ export function earlyAriaLabel(
 }
 
 /** Tooltip for the pill: the level in words, since the pill shows it only as colour. */
-export function earlyPillTitle(view: Pick<AssessmentView, 'status' | 'level' | 'blocked'>): string {
+export function earlyPillTitle(view: Pick<AssessmentView, 'status' | 'level' | 'blocked' | 'limited'>): string {
   if (view.status === 'failed') return 'Early assessment: needs attention'
-  return `Early assessment: ${earlyHeading(view)}`
+  return `Early assessment: ${earlyHeading(view)}${view.limited ? ' (limited triage)' : ''}`
 }
 
 /** Blockers section: hard first, then unconfirmed (stored order kept within each). */
@@ -196,7 +197,7 @@ export function footerLine(view: Pick<AssessmentView, 'status' | 'jevModel' | 'p
 }
 
 const FAILURE_SUMMARY: Record<FailureKind, string> = {
-  verification: "The job details are too thin to assess, even after checking the job page. Edit the job to add what's missing, then re-run.",
+  verification: "The saved job details didn't pass the checks below. Edit the job to add what's missing, then re-run.",
   no_llm_key: 'The early assessment needs your LLM API key to read the job. Add one in Settings.',
   not_configured: "The assessment service isn't available right now.",
   daily_cap: "You've reached today's assessment limit. Try again tomorrow.",

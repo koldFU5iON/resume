@@ -13,13 +13,16 @@ vi.mock('@/modules/jev/client', async () => {
   const actual = await vi.importActual<typeof import('@/modules/jev/client')>('@/modules/jev/client')
   return { ...actual, askJev: vi.fn() }
 })
+vi.mock('@/modules/llm/client', () => ({ completeStructured: vi.fn(), assertLLMConfigured: vi.fn() }))
 vi.mock('@/modules/profile/snapshot', () => ({ buildProfileSnapshot: vi.fn() }))
 vi.mock('./facts', async (orig) => ({ ...(await orig<typeof import('./facts')>()), extractJobFacts: vi.fn() }))
 vi.mock('./enrich', async (orig) => ({ ...(await orig<typeof import('./enrich')>()), enrichJob: vi.fn() }))
 
 import { prisma } from '@/lib/db'
 import { askJev, JevError } from '@/modules/jev/client'
-import { LLMError } from '@/modules/llm/errors'
+import { APICallError, RetryError } from 'ai'
+import { completeStructured } from '@/modules/llm/client'
+import { LLMError, normalizeLLMError } from '@/modules/llm/errors'
 import { buildProfileSnapshot, type ProfileSnapshot } from '@/modules/profile/snapshot'
 import { MissingAnswerError } from './combine'
 import { enrichJob } from './enrich'
@@ -29,7 +32,7 @@ import {
   classifyFailure, descriptionIncomplete, JEV_CALL_BOUNDS, MAX_REQUEUES, REQUEUE_LIMIT_REASON, runJobAssessment, STAGE_WORST_MS,
   timed, withCountryFallback,
 } from './run'
-import type { JobFacts } from './schema'
+import { LIMITED_NOTE, type JobFacts } from './schema'
 
 const mockUpdateMany = vi.mocked(prisma.jobAssessment.updateMany)
 const mockUpdate = vi.mocked(prisma.jobAssessment.update)
@@ -84,6 +87,9 @@ const verifyFail = {
   ...verifyPass,
   answers: { ...verifyPass.answers, is_full_description: { type: 'noul', noul: 0.1 } },
 }
+
+/** verifyFail on LONG_JD (959 characters trimmed). */
+const INCOMPLETE_REASON = 'Description looks incomplete or truncated (completeness check 10%, needs 70%; 959 characters)'
 
 const judgeOk = {
   answers: {
@@ -252,7 +258,9 @@ describe('runJobAssessment', () => {
     await expect(runJobAssessment(claim)).resolves.toBe('failed')
     expect(mockAskJev).toHaveBeenCalledTimes(2)
     expect(lastUpdateData()).toMatchObject({
-      status: 'failed', failureKind: 'verification', failureReasons: ['Description looks incomplete or truncated'],
+      status: 'failed', failureKind: 'verification',
+      // The retry reports the replaced description's length.
+      failureReasons: [INCOMPLETE_REASON.replace('959', '1,919')],
       enrichedFields: ['jobDescription (replaced truncated)', 'salaryBand'],
     })
     expect(mockFacts).not.toHaveBeenCalled()
@@ -312,7 +320,7 @@ describe('runJobAssessment', () => {
     await expect(runJobAssessment(claim)).resolves.toBe('failed')
     expect(mockAskJev).toHaveBeenCalledTimes(1)
     const data = lastUpdateData()
-    expect(data.failureReasons).toEqual(['Description looks incomplete or truncated', 'Could not fetch the job page'])
+    expect(data.failureReasons).toEqual([INCOMPLETE_REASON, 'Could not fetch the job page'])
     expect(Object.keys(data.stageTimings as object).sort()).toEqual(['enrich', 'verify'])
   })
 
@@ -376,6 +384,96 @@ describe('runJobAssessment', () => {
   })
 })
 
+const apiError = (statusCode: number, message = 'secret provider text') =>
+  new APICallError({ message, statusCode, url: 'https://api.example.com', requestBodyValues: {} })
+const retried = (err: unknown) => new RetryError({ message: 'secret provider text', reason: 'maxRetriesExceeded', errors: [err] })
+const quota = () => normalizeLLMError(apiError(400, 'Your credit balance is too low'))
+
+describe('runJobAssessment — AI provider unavailable', () => {
+  const askedIds = () => Object.keys(mockAskJev.mock.calls.at(-1)![1].questions as object)
+
+  it.each([
+    ['quota', apiError(400, 'Your credit balance is too low')],
+    ['rate_limit', retried(apiError(429))],
+    ['unavailable', apiError(500)],
+    ['unavailable', retried(apiError(529))],
+  ])('completes as limited (%s) with generic questions and stores no facts', async (category, err) => {
+    mockFacts.mockRejectedValueOnce(normalizeLLMError(err))
+    await expect(runJobAssessment(claim)).resolves.toBe('complete')
+
+    const data = lastUpdateData()
+    expect(data).toMatchObject({ status: 'complete', factsHash: null, strengths: [], gaps: [], unsettled: [], blockers: [] })
+    expect(data.facts).toBeUndefined()
+    const combine = (data.signals as { combine: { limited: string; notes: string[] } }).combine
+    expect(combine.limited).toBe(category)
+    // The row's "France" is not applied to a limited run: the location stays unknown.
+    expect(combine.notes).toEqual(['Location unknown: work rights and relocation not checked', LIMITED_NOTE])
+    expect(askedIds()).toContain('skills_match')
+    expect(askedIds().filter((id) => id.startsWith('req_'))).toEqual([])
+  })
+
+  it('uses cached facts without calling the provider, so the result is not limited', async () => {
+    const actual = await vi.importActual<typeof import('./facts')>('./facts')
+    mockFacts.mockImplementation(actual.extractJobFacts)
+    vi.mocked(completeStructured).mockRejectedValue(quota())
+    mockRow
+      .mockResolvedValueOnce({ profileId: 'p1', jobApplicationId: 'job-1', createdAt } as never)
+      .mockResolvedValueOnce({ facts } as never)
+    await expect(runJobAssessment(claim)).resolves.toBe('complete')
+    expect(completeStructured).not.toHaveBeenCalled()
+    expect((lastUpdateData().signals as { combine: object }).combine).not.toHaveProperty('limited')
+    expect(askedIds()).toContain('req_0')
+  })
+
+  it('gives the tailored result on a re-run once access returns', async () => {
+    mockFacts.mockRejectedValueOnce(quota())
+    await runJobAssessment(claim)
+    await runJobAssessment(claim)
+    expect(lastUpdateData()).toMatchObject({ status: 'complete', factsHash: 'hash-1', facts })
+    expect((lastUpdateData().signals as { combine: object }).combine).not.toHaveProperty('limited')
+    expect(askedIds()).toContain('req_0')
+  })
+
+  it.each([
+    ['auth', normalizeLLMError(apiError(401)), 'error', 'rejected the API key'],
+    ['not_configured', new LLMError('secret provider text', 'not_configured'), 'no_llm_key', 'Add an LLM key'],
+    ['unknown', normalizeLLMError(apiError(400)), 'error', 'unexpected error'],
+  ])('still fails on %s, with no provider text in the reason', async (_name, err, kind, text) => {
+    mockFacts.mockRejectedValueOnce(err)
+    await expect(runJobAssessment(claim)).resolves.toBe('failed')
+    const data = lastUpdateData()
+    expect(data.failureKind).toBe(kind)
+    expect((data.failureReasons as string[])[0]).toContain('Reading the job description failed')
+    expect((data.failureReasons as string[])[0]).toContain(text)
+    expect(JSON.stringify(data.failureReasons)).not.toContain('secret')
+  })
+
+  it('still fails when Jev fails during a limited run', async () => {
+    mockFacts.mockRejectedValueOnce(quota())
+    mockAskJev.mockResolvedValueOnce(verifyPass as never).mockRejectedValueOnce(new JevError('unavailable', 'secret provider text'))
+    await expect(runJobAssessment(claim)).resolves.toBe('failed')
+    expect(lastUpdateData()).toMatchObject({ failureKind: 'error', failureReasons: ['The assessment service failed (unavailable)'] })
+  })
+
+  it('still fails a too-short description', async () => {
+    mockJob.mockResolvedValueOnce({ ...baseJob, url: null, jobDescription: 'Sign in to see the full job.' } as never)
+    mockFacts.mockRejectedValue(quota())
+    await expect(runJobAssessment(claim)).resolves.toBe('failed')
+    expect(lastUpdateData()).toMatchObject({ failureKind: 'verification' })
+    expect(mockFacts).not.toHaveBeenCalled()
+  })
+
+  it('still fails a teaser when the job page could not be read', async () => {
+    mockAskJev.mockResolvedValue(verifyFail as never)
+    const error = "Couldn't read the job page: your AI provider is out of credit or unavailable"
+    mockEnrich.mockResolvedValueOnce({ filled: [], job: baseJob, error })
+    mockFacts.mockRejectedValue(quota())
+    await expect(runJobAssessment(claim)).resolves.toBe('failed')
+    expect(lastUpdateData()).toMatchObject({ failureKind: 'verification', failureReasons: [INCOMPLETE_REASON, error] })
+    expect(mockFacts).not.toHaveBeenCalled()
+  })
+})
+
 describe('classifyFailure', () => {
   it.each([
     [new JevError('not_configured', 'x'), 'not_configured'],
@@ -429,7 +527,7 @@ describe('withCountryFallback', () => {
 
 describe('descriptionIncomplete', () => {
   it('is true for a truncated or too-short description only', () => {
-    expect(descriptionIncomplete(['Description looks incomplete or truncated'])).toBe(true)
+    expect(descriptionIncomplete([INCOMPLETE_REASON])).toBe(true)
     expect(descriptionIncomplete(['Description is too short (34 characters; at least 600 needed)'])).toBe(true)
     expect(descriptionIncomplete(['No candidate requirements found'])).toBe(false)
     expect(descriptionIncomplete(['Company is missing', 'Job description is missing'])).toBe(false)

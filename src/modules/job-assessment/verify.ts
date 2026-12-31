@@ -72,7 +72,17 @@ export function evaluateVerify(job: VerifyJob, answers: VerifyAnswers | null): V
   if (!answers) throw new Error('evaluateVerify: Jev answers are required when the code checks pass')
 
   const { isFullDescription, hasRequirements } = ASSESSMENT_CONFIG.verify
-  if (answers.is_full_description.noul < isFullDescription) reasons.push(VERIFY_REASONS.incomplete)
-  if (answers.has_requirements.noul < hasRequirements) reasons.push(VERIFY_REASONS.noRequirements)
+  const chars = (job.description?.trim().length ?? 0).toLocaleString('en-US')
+  // The score is rounded down so a failing one never reads as the threshold.
+  const detail = (check: string, score: number, needed: number) =>
+    `(${check} check ${Math.floor(score * 100)}%, needs ${Math.round(needed * 100)}%; ${chars} characters)`
+  const full = answers.is_full_description.noul
+  if (full < isFullDescription) {
+    reasons.push(`${VERIFY_REASONS.incomplete} ${detail('completeness', full, isFullDescription)}`)
+  }
+  const requirements = answers.has_requirements.noul
+  if (requirements < hasRequirements) {
+    reasons.push(`${VERIFY_REASONS.noRequirements} ${detail('requirements', requirements, hasRequirements)}`)
+  }
   return { pass: reasons.length === 0, reasons }
 }

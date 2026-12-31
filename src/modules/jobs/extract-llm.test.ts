@@ -121,6 +121,15 @@ describe('extractWithLLM', () => {
     expect(opts).toMatchObject({ timeoutMs: 30_000, redactInvalidOutput: true })
   })
 
+  it('carries the outage category when the AI provider is unavailable', async () => {
+    const { completeStructured } = await import('@/modules/llm/client')
+    const { LLMError } = await import('@/modules/llm/errors')
+    vi.mocked(completeStructured).mockRejectedValueOnce(new LLMError('busy', 'rate_limit'))
+    expect(await extractWithLLM('<p>job</p>', 'p1')).toMatchObject({ ok: false, outage: 'rate_limit' })
+    vi.mocked(completeStructured).mockRejectedValueOnce(new LLMError('bad key', 'auth'))
+    expect(await extractWithLLM('<p>job</p>', 'p1')).not.toHaveProperty('outage')
+  })
+
   it('forwards feature and output cap overrides, always on the fast role', async () => {
     const { completeStructured } = await import('@/modules/llm/client')
     vi.mocked(completeStructured).mockResolvedValueOnce({ object: { title: 'PM' } } as never)

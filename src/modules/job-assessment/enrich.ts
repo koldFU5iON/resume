@@ -132,7 +132,11 @@ export async function enrichJob(profileId: string, job: EnrichJob, opts: EnrichO
     return {
       filled: [],
       job,
-      error: extracted.timedOut ? 'Reading the job page timed out' : 'Could not read job details from the page',
+      error: extracted.timedOut
+        ? 'Reading the job page timed out'
+        : extracted.outage
+          ? "Couldn't read the job page: your AI provider is out of credit or unavailable"
+          : 'Could not read job details from the page',
     }
   }
   const data = extracted.data
