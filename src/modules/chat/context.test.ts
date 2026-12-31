@@ -97,3 +97,17 @@ describe('buildSystemPrompt — writing desk', () => {
     expect(result).not.toContain('undefined')
   })
 })
+
+describe('writing desk context', () => {
+  it('keeps the document in the tool call and forbids announcing an update without one (#479)', async () => {
+    const result = await buildSystemPrompt('p', {
+      type: 'writing_desk',
+      deskId: 'd1',
+      documentType: 'cv',
+      title: 'Master CV',
+      revision: 1,
+    })
+    expect(result).toContain('only in the propose_writing_desk_update call')
+    expect(result).toContain('unless you make that call in the same reply')
+  })
+})
