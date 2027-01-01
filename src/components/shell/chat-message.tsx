@@ -44,7 +44,7 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
   )
 }
 import { patchProfileField, createTool } from '@/modules/profile/actions'
-import { updateBlock } from '@/modules/interview-prep/actions'
+import { applyPrepNoteProposal } from '@/modules/interview-prep/actions'
 import { updateCoverLetterContent, updateCoverLetterSection } from '@/modules/cover-letters/actions'
 import { updateWritingDeskContent } from '@/modules/writing-desk/actions'
 import { ProposalBoundary, ToolConfirmationCard } from './tool-confirmation-card'
@@ -65,11 +65,14 @@ function buildWriteAction(toolName: string, args: Record<string, unknown>): (() 
     return async () => { await createTool({ name: args.name as string, category: args.category as string | undefined }) }
   }
   if (toolName === 'propose_prep_note_update') {
-    return () => updateBlock(
-      args.noteId as string,
-      args.blockId as string,
-      { content: args.proposedContent as string },
-    )
+    return async () => {
+      const result = await applyPrepNoteProposal(
+        args.noteId as string,
+        args.blockId as string,
+        args.proposedContent as string,
+      )
+      if (!result.ok) throw new Error(result.error)
+    }
   }
   if (toolName === 'propose_cover_letter_update') {
     return () => updateCoverLetterContent(

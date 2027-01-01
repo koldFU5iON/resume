@@ -102,7 +102,7 @@ Tools are defined in `src/modules/chat/tools.ts` and registered per-request via 
 | `get_job_application` | Full JD, fit score, status, notes for a job |
 | `get_cv_document` | Full CV JSON for a `cvId` |
 | `get_cover_letter` | Cover letter content for a `letterId` |
-| `get_interview_prep` | Prep notes, documents, and interviewer profiles |
+| `get_interview_prep` | Prep notes, documents, interviewer profiles and the linked `jobId`. Existing note blocks can be changed with `propose_prep_note_update`; new prep material goes in the job's Writing Desk interview prep document (the user creates it from the job's "+" button) |
 
 The `profile_*` tools are shared with MCP (`src/modules/profile-map/tools.ts`), read the cached vault for the session's profile, and never return contact details.
 
@@ -113,7 +113,7 @@ Each tool verifies ownership before returning data. For single-row fetches the c
 | Tool | Proposes |
 |------|---------|
 | `propose_profile_update` | A change to a profile field (`field`, `currentValue`, `proposedValue`, `rationale`). `field` is one of `PATCHABLE_PROFILE_FIELDS` (contact fields, `headline`, `summary`); project, experience and evidence notes are edited on the Profile page. A refused save comes back as `{ ok: false, error }` and shows inline in the card |
-| `propose_prep_note_update` | A change to a prep note block (`sessionId`, `noteId`, `blockId`, `proposedContent`) |
+| `propose_prep_note_update` | A change to an existing prep note block (`sessionId`, `noteId`, `blockId`, `proposedContent`). It never creates one: an unknown `blockId` writes nothing and shows an error in the card. New prep material goes to a Writing Desk interview prep document through `propose_writing_desk_update` |
 | `propose_writing_desk_update` | A full Markdown replacement of a Writing Desk document (`deskId`, `proposedContent`, `expectedRevision`) |
 
 If a `propose_*` call fails, or the reply ends while its input is still arriving, no confirmation card can be built. The message shows a "wasn't finished" notice instead, with any drafted `proposedContent` (or `proposedValue`) and a Copy draft button, and no Accept (`src/components/shell/unfinished-proposal.ts`). The notice asks the user to try again unless a later call to the same tool in that reply worked. In the history sent to the model, a tool input that is not an object (a cut-off call's raw text) is replaced with `{}` next to its error result, because providers reject it (`src/modules/chat/history.ts`). Like other tool parts, it is not kept across a page reload.

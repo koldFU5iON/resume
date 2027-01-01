@@ -199,8 +199,8 @@ export function createChatTools(profileId: string) {
 
     list_writing_desk_documents: tool({
       description:
-        "List the user's Writing Desk documents (CVs and cover letters) with deskId, name, type, company, role and whether a pending draft exists. " +
-        'This is the place to find a current CV or cover letter. Use it when the user refers to a document by company or role and the deskId is not in page context. ' +
+        "List the user's Writing Desk documents (CVs, cover letters and interview prep documents) with deskId, name, type, company, role and whether a pending draft exists. " +
+        'This is the place to find a current CV, cover letter or interview prep document. Use it when the user refers to a document by company or role and the deskId is not in page context. ' +
         'Pass jobId to list only one job\'s documents. It returns no document content: call get_writing_desk with a deskId to read one.',
       inputSchema: zodSchema(z.object({ jobId: z.string().optional() })),
       execute: async ({ jobId }) => {
@@ -240,7 +240,10 @@ export function createChatTools(profileId: string) {
 
     get_interview_prep: tool({
       description:
-        'Fetch an interview prep session including notes (with their blocks), documents, and interviewers. Each block in a note has a blockId — use it with propose_prep_note_update to suggest changes.',
+        'Fetch an interview prep session including notes (with their blocks), documents, and interviewers. Each block in a note has a blockId — use it with propose_prep_note_update to change that existing block. ' +
+        'New prep material, including anything for an empty note, goes in the job\'s Writing Desk interview prep document instead: ' +
+        'call list_writing_desk_documents with the returned jobId and pick documentType \'interview-prep\', then get_writing_desk, then propose_writing_desk_update, keeping what the document already holds. ' +
+        'If there is no such document, ask the user to create one from the job\'s "+" button (type "Interview prep"). If jobId is null, tell the user that Writing Desk documents belong to a job.',
       inputSchema: zodSchema(z.object({ sessionId: z.string() })),
       execute: async ({ sessionId }) => {
         await assertOwnership('interviewPrepSession', sessionId, profileId)
@@ -255,6 +258,7 @@ export function createChatTools(profileId: string) {
         if (!session) throw new Error('Interview prep session not found')
         return {
           sessionId: session.id,
+          jobId: session.jobApplicationId,
           company: session.company,
           role: session.jobTitle,
           status: session.status,
@@ -408,7 +412,8 @@ export function createChatTools(profileId: string) {
 
     propose_prep_note_update: tool({
       description:
-        'Propose an update to a block in an interview prep note. The user must confirm before it is applied. Call get_interview_prep first to get the noteId and blockId.',
+        'Propose an update to an existing block in an interview prep note. The user must confirm before it is applied. Call get_interview_prep first to get the noteId and blockId. ' +
+        'It cannot add blocks: never invent a blockId. New prep material goes in the job\'s Writing Desk interview prep document (see get_interview_prep).',
       inputSchema: zodSchema(
         z.object({
           sessionId: z.string(),

@@ -242,6 +242,31 @@ export async function updateBlock(
   await saveBlocks(noteId, note.sessionId, updated)
 }
 
+/**
+ * Applies an accepted coach proposal to an existing block; it never creates one.
+ * Failures are returned, not thrown, so the message survives a production build.
+ */
+export async function applyPrepNoteProposal(
+  noteId: string,
+  blockId: string,
+  content: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { profile } = await requireProfile()
+  const note = await prisma.prepNote.findFirst({
+    where: { id: noteId, profileId: profile.id },
+    select: { sessionId: true, sections: true },
+  })
+  const blocks = normalizeSections(note?.sections)
+  if (!note || !blocks.some((b: Block) => b.id === blockId)) {
+    return {
+      ok: false,
+      error: "Nothing was saved: that block isn't in this note. New interview prep goes in a Writing Desk interview prep document; ask the coach to write it there.",
+    }
+  }
+  await saveBlocks(noteId, note.sessionId, blocks.map((b: Block) => b.id === blockId ? { ...b, content } : b))
+  return { ok: true }
+}
+
 export async function deleteBlock(noteId: string, blockId: string): Promise<void> {
   const { profile } = await requireProfile()
   const note = await loadNote(noteId, profile.id)
