@@ -117,3 +117,15 @@ describe('Writing Desk chat tools (#488)', () => {
     expect(out).not.toHaveProperty('draftContent')
   })
 })
+
+describe('get_interview_prep (#283)', () => {
+  it('returns the session\'s jobId, for finding its Writing Desk document', async () => {
+    vi.mocked(prisma.interviewPrepSession.findUnique).mockResolvedValue(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: 'sess-1', profileId: 'profile-1', jobApplicationId: 'job-1', notes: [], documents: [], interviewers: [] } as any,
+    )
+    const { createChatTools } = await import('./tools')
+    const tools = createChatTools('profile-1') as unknown as Record<string, { execute: (a: unknown, o: unknown) => Promise<unknown> }>
+    await expect(tools.get_interview_prep.execute({ sessionId: 'sess-1' }, {})).resolves.toMatchObject({ jobId: 'job-1' })
+  })
+})

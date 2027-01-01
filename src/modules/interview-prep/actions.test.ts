@@ -237,6 +237,7 @@ describe('deleteInterviewer', () => {
 
 import {
   addTextBlock, updateBlock, deleteBlock, moveBlockUp, moveBlockDown, convertAiBlockToText, insertAiBlock,
+  applyPrepNoteProposal,
 } from './actions'
 
 const mockNoteFind = vi.mocked(prisma.prepNote.findFirst)
@@ -405,5 +406,41 @@ describe('insertAiBlock', () => {
     expect(updated[0].type).toBe('ai-analysis')
     expect(updated[0].title).toBe('✦ Interview Pack')
     expect(updated[0].sourceDocIds).toEqual(['doc-1'])
+  })
+})
+
+describe('applyPrepNoteProposal (#283)', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const block = { id: 'b1', type: 'text', title: 'A', content: 'old', order: 0 }
+  const note = (sections: unknown) => ({ sessionId: 'sess-1', sections }) as never
+
+  it('updates the matching block in the profile\'s own note', async () => {
+    mockNoteFind.mockResolvedValue(note([block, { ...block, id: 'b2', order: 1 }]))
+    mockNoteUpdate.mockResolvedValue({} as never)
+
+    await expect(applyPrepNoteProposal('note-1', 'b1', 'new')).resolves.toEqual({ ok: true })
+
+    expect(mockNoteFind).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'note-1', profileId: 'profile-1' } }),
+    )
+    expect(mockNoteUpdate).toHaveBeenCalledWith({
+      where: { id: 'note-1' },
+      data: { sections: [{ ...block, content: 'new' }, { ...block, id: 'b2', order: 1 }] },
+    })
+  })
+
+  it.each([
+    ['the note is empty', note([])],
+    ['the blockId is unknown', note([{ ...block, id: 'other' }])],
+    ['the stored sections cannot be read', note([{ nope: true }])],
+    ['the note is missing', null as never],
+  ])('returns an error and writes nothing when %s', async (_case, found) => {
+    mockNoteFind.mockResolvedValue(found)
+
+    const result = await applyPrepNoteProposal('note-1', 'b1', 'new')
+
+    expect(result).toEqual({ ok: false, error: expect.stringContaining('Nothing was saved') })
+    expect(mockNoteUpdate).not.toHaveBeenCalled()
   })
 })
