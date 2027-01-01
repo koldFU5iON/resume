@@ -169,7 +169,9 @@ function formatPageContext(ctx: PageContext): string {
             `Writing Desk ID: ${ctx.deskId} — use get_writing_desk to fetch its Markdown and revision.\n`) +
         `Use profile_search and profile_get_note to retrieve relevant profile evidence before making substantive career claims. ` +
         `Do not invent employers, qualifications, achievements, responsibilities, or metrics. Identify uncertainty and ask for clarification when evidence is missing.\n` +
-        `Use propose_writing_desk_update for a full Markdown replacement. Include the revision returned by get_writing_desk; the user must review and confirm it before it can be applied.`
+        `Use propose_writing_desk_update for a full Markdown replacement. Include the revision returned by get_writing_desk; the user must review and confirm it before it can be applied.\n` +
+        `Put the document only in the propose_writing_desk_update call: do not repeat it in chat (one or two sentences at most alongside the call). ` +
+        `Never say you have written or are writing an update unless you make that call in the same reply.`
       )
     case 'interview_prep':
       return (

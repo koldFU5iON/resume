@@ -19,7 +19,7 @@ import { decrypt } from '@/lib/encryption'
 import { LLMError, normalizeLLMError } from './errors'
 import { extractJSON } from './extract-json'
 import { resolveAttribution, type LlmAttribution } from './attribution'
-import { availableModelIds, normalizeModelRoleChoices, resolveRoleModel, type ModelRole, type ModelRoleChoices } from './roles'
+import { availableModelIds, normalizeModelRoleChoices, resolveChatModel, resolveRoleModel, type ModelRole, type ModelRoleChoices } from './roles'
 import { googleSearchQueryCount, webSearchTools, type WebSearchOptions } from './web-search'
 
 export type { LlmAttribution } from './attribution'
@@ -279,7 +279,7 @@ async function resolveConfig(profileId: string, opts: Pick<CompleteOptions, 'mod
 export async function resolveModelForChat(profileId: string): Promise<{ languageModel: LanguageModel; provider: string; model: string }> {
   const settings = await prisma.userSettings.findUnique({
     where: { profileId },
-    select: { llmProvider: true, llmModel: true, chatModel: true, llmApiKey: true },
+    select: { llmProvider: true, llmModel: true, chatModel: true, llmApiKey: true, availableModels: true },
   })
 
   if (!settings?.llmApiKey) {
@@ -305,7 +305,12 @@ export async function resolveModelForChat(profileId: string): Promise<{ language
     )
   }
 
-  const modelId = settings.chatModel ?? settings.llmModel
+  const modelId = resolveChatModel({
+    provider,
+    chatModel: settings.chatModel,
+    defaultModel: settings.llmModel,
+    availableModels: availableModelIds(settings.availableModels),
+  })
   return {
     languageModel: PROVIDERS[provider](apiKey, modelId),
     provider,

@@ -49,6 +49,14 @@ describe('estimateRowCostUsd', () => {
     expect(usd).toBeCloseTo(0.3 * 2 + 0.1 * 10 + 0.6 * 0.1 + 0.1 * 2.5, 10)
   })
 
+  it('prices Sonnet 4.6', () => {
+    const usd = estimateRowCostUsd({
+      provider: 'anthropic', model: 'claude-sonnet-4-6',
+      promptTokens: 1_000_000, completionTokens: 100_000, cacheReadTokens: 600_000, cacheWriteTokens: 100_000,
+    })
+    expect(usd).toBeCloseTo(0.3 * 3 + 0.1 * 15 + 0.6 * 0.3 + 0.1 * 3.75, 10)
+  })
+
   it('returns null for an unpriced model instead of guessing', () => {
     expect(estimateRowCostUsd({ provider: 'openai', model: 'gpt-x', promptTokens: 1, completionTokens: 1, cacheReadTokens: null, cacheWriteTokens: null })).toBeNull()
   })

@@ -42,7 +42,8 @@ queued → checking → verify ── fail + URL ──► fetching (enrich) ─
 
 1. **Verify** (`verify.ts`, `questions.ts`). Code checks first (title and company not placeholders, description at least
    `verify.minDescriptionChars`), then two Jev questions: `is_full_description` and `has_requirements`. Pass needs both
-   above their thresholds. Jev is never called on an empty job.
+   above their thresholds. Jev is never called on an empty job. A failure reason names the check, its score, the
+   threshold and the description's length.
 2. **Enrich** (`enrich.ts`). Only when verify fails and the job has a URL: fetch the page once and let the user's cheap
    model fill fields that are empty or placeholders (title, company, description, countries, salary band). It never
    overwrites a value the user entered, and writes only if those fields are unchanged since they were read. Then verify
@@ -57,6 +58,27 @@ queued → checking → verify ── fail + URL ──► fetching (enrich) ─
    (asked in both option orders), eligibility and dealbreakers.
 5. **Combine** (`combine.ts`). Pure code turns the answers into the score, level, blockers, strengths, gaps and
    unsettled items. All decisions are visible and unit-tested; Jev only supplies judgements.
+
+### Limited triage
+
+When the facts call fails because the user's AI provider can't serve it for now, the run still completes, marked
+**limited**. `providerOutage()` in `src/modules/llm/errors.ts` decides which errors count:
+
+- `quota`: HTTP 402, or a message or response body naming an exhausted balance or spend limit (some providers send it
+  as a 400 or 429). Matched on provider wording, so an unrecognised message fails the run as usual.
+- `rate_limit` (429) and `unavailable` (5xx), including after the SDK's retries.
+
+A missing or rejected key, a bad model setup, a timeout, unreadable output, a refusal and any Jev error still fail the
+run. Cached facts for identical inputs are used first, and that result is tailored, not limited.
+
+A limited run judges with the generic questions only (skills, seniority, domain, sponsorship, preferences and
+dealbreakers). It has no requirement strengths or gaps, and no location, work-rights, relocation or pay rule. The
+score leaves requirements out, so it can read higher than a tailored one, and it sorts and filters like any other.
+The category is stored in `signals.combine.limited`; `facts` and `factsHash` stay null. The pill shows "· Limited"
+and the detail says what wasn't checked. Re-run once access returns for the tailored result: the Settings backfill
+treats a limited run as complete and won't pick it up.
+
+Limited triage starts after verification. A description that fails the verify checks still fails during an outage.
 
 Each stage's duration lands in `JobAssessment.stageTimings`. Skipped stages are omitted.
 
@@ -263,13 +285,13 @@ Shown to users via `failureSummary()` in `early-assessment-view.ts`.
 
 | failureKind | Meaning | What to check |
 |---|---|---|
-| `verification` | Job details too thin to assess, even after fetching the page | The job's description, title and company. Edit the job, then Re-run. |
+| `verification` | The job details didn't pass the verify checks (and fetching the page didn't fix them) | The check, score and length in `failureReasons`; the job's description, title and company. Edit the job, then Re-run. |
 | `no_llm_key` | The user has no LLM key for facts and enrich | User must add a key in LLM settings. |
 | `not_configured` | `TYPESAFE_API_KEY` unset when the run started | Env var on the deployment. |
 | `daily_cap` | Profile hit `JEV_DAILY_CALL_LIMIT` (failed calls count) | Look for a failure loop in `LlmUsageLog` (`:failed` rows); raise the limit only deliberately. |
 | `rate_limited` | TypeSafe 429 after retries | Wait and Re-run. |
 | `overloaded` | TypeSafe 529 after retries | Wait and Re-run. |
 | `superseded` | A newer run for the job was queued before this one started | Expected; no action. |
-| `error` | Anything else; also how a stale run reads in the UI | `failureReasons` on the row; a too-long description plus profile reads "too long to assess together". |
+| `error` | Anything else, including AI provider errors that don't allow limited triage (the reason says what to do); also how a stale run reads in the UI | `failureReasons` on the row; a too-long description plus profile reads "too long to assess together". |
 
 A run stuck in `queued` with no trigger expires after 15 minutes; one stuck in progress is treated as dead after 5.

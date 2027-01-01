@@ -18,6 +18,7 @@ import { usePageContext } from '@/lib/context/page-context'
 import type { PageContext } from '@/modules/chat/schema'
 import { getChatSettings, saveChatModel } from '@/modules/llm/actions'
 import { splitThinkingContent } from '@/modules/chat/thinking'
+import { HISTORY_WINDOW } from '@/modules/chat/limits'
 import { ChatMessage } from './chat-message'
 import { COACH_PANEL_CLASSES } from './coach-panel'
 import { toast } from 'sonner'
@@ -26,14 +27,13 @@ import { COACH_DRAFT_EVENT, mergeCoachDraft, type CoachDraftDetail } from './coa
 type ChatSettings = {
   chatModel: string | null
   llmModel: string
+  effectiveModel: string
   availableModels: { id: string; name: string }[] | null
   configured: boolean
 }
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1000
 const SESSION_STORAGE_KEY = 'chat-session-messages'
-// Must match HISTORY_WINDOW in src/app/api/chat/stream/route.ts
-const HISTORY_WINDOW = 20
 
 type SavedMessage = { id: string; role: 'user' | 'assistant'; text: string }
 
@@ -316,7 +316,7 @@ export function ChatPanel({ open, onClose }: ChatPanelProps) {
       p => isToolUIPart(p) && (p.state === 'input-streaming' || p.state === 'input-available'),
     )
   const showThinking = isLoading && !lastAssistantHasText && !lastAssistantHasActiveToolCall
-  const activeModel = settings?.chatModel ?? settings?.llmModel ?? ''
+  const activeModel = settings?.chatModel ?? settings?.effectiveModel ?? ''
   const modelOptions = settings?.availableModels ?? []
 
   // Count substantive turns (exclude nav markers injected on page change)
@@ -420,6 +420,7 @@ export function ChatPanel({ open, onClose }: ChatPanelProps) {
             <ChatMessage
               key={m.id}
               message={m}
+              isStreaming={isLoading && m.id === lastMessage?.id}
               onToolOutput={(toolCallId, toolName, output) =>
                 addToolOutput({
                   toolCallId,
